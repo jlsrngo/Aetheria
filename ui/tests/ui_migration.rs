@@ -179,7 +179,7 @@ fn workstation_shell_renders_and_toggles_panels_and_theme(cx: &mut TestAppContex
     });
 
     cx.update(|window, cx| {
-        window.click("activity-Explorer", cx);
+        window.click("activity-Assets", cx);
         window.dispatch_action(Box::new(aetheria_ui::shell::workstation::ToggleChat), cx);
         window.dispatch_action(Box::new(aetheria_ui::shell::workstation::ToggleTimeline), cx);
     });

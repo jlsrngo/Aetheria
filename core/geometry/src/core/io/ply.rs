@@ -546,13 +546,19 @@ pub fn read_ply_bytes_with_limits(
                 if has_corner_uv {
                     ring_uvs.push(fuvs[k]);
                 } else if has_vert_uv {
-                    ring_uvs.push(raw_uvs[vi].unwrap());
+                    if let Some(uv) = raw_uvs[vi] {
+                        ring_uvs.push(uv);
+                    }
                 }
                 if has_vert_col {
-                    ring_cols.push(raw_cols[vi].unwrap());
+                    if let Some(c) = raw_cols[vi] {
+                        ring_cols.push(c);
+                    }
                 }
                 if has_vert_norm {
-                    ring_norms.push(raw_norms[vi].unwrap());
+                    if let Some(n) = raw_norms[vi] {
+                        ring_norms.push(n);
+                    }
                 }
             }
         }

@@ -185,7 +185,7 @@ pub fn embed_png_text(png: &[u8], key: &str, text: &str) -> Result<Vec<u8>, Stri
     let mut pos = 8usize;
     let mut iend_at: Option<usize> = None;
     while pos + 8 <= png.len() {
-        let len = u32::from_be_bytes(png[pos..pos + 4].try_into().unwrap()) as usize;
+        let len = u32::from_be_bytes([png[pos], png[pos + 1], png[pos + 2], png[pos + 3]]) as usize;
         let kind = &png[pos + 4..pos + 8];
         if pos + 12 + len > png.len() {
             return Err("[CHECK] stamp embed: truncated PNG chunk".into());

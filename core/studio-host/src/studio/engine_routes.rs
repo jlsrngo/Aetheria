@@ -232,7 +232,7 @@ mod tests {
         serde_json::from_value(serde_json::json!({
             "t": t, "value": v, "interpolation": "linear"
         }))
-        .unwrap()
+        .expect("parse keyframe")
     }
 
     #[test]
@@ -259,12 +259,12 @@ mod tests {
                 influence: 1.0,
             }],
         };
-        let resp = sample_motion_document(&req).unwrap();
-        assert!((resp["values"]["hero/opacity"].as_f64().unwrap() - 5.0).abs() < 1e-4);
-        let series = resp["series"]["hero/opacity"].as_array().unwrap();
+        let resp = sample_motion_document(&req).expect("sample motion document");
+        assert!((resp["values"]["hero/opacity"].as_f64().expect("opacity f64") - 5.0).abs() < 1e-4);
+        let series = resp["series"]["hero/opacity"].as_array().expect("opacity series");
         assert_eq!(series.len(), 5);
-        assert!((series[4][1].as_f64().unwrap() - 10.0).abs() < 1e-4);
-        assert!((resp["drivers"]["mat:hero/roughness"].as_f64().unwrap() - 0.5).abs() < 1e-9);
+        assert!((series[4][1].as_f64().expect("series sample f64") - 10.0).abs() < 1e-4);
+        assert!((resp["drivers"]["mat:hero/roughness"].as_f64().expect("driver roughness f64") - 0.5).abs() < 1e-9);
 
         let doc = serde_json::json!({
             "schema": motion::UNIVERSAL_MOTION_SCHEMA,
@@ -292,7 +292,7 @@ mod tests {
             channels: vec![],
             drivers: vec![],
         };
-        let resp2 = sample_motion_document(&req2).unwrap();
-        assert!((resp2["anim"]["poseChannels"]["legL"].as_f64().unwrap() - 5.0).abs() < 1e-4);
+        let resp2 = sample_motion_document(&req2).expect("sample motion document 2");
+        assert!((resp2["anim"]["poseChannels"]["legL"].as_f64().expect("legL f64") - 5.0).abs() < 1e-4);
     }
 }

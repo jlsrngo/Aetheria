@@ -136,14 +136,14 @@ mod tests {
         let (status, _, body) =
             handle_local_request("GET", "/api/studio/gpu-telemetry", auth_headers(), None).await;
         assert_eq!(status, 200);
-        let resp: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        let resp: serde_json::Value = serde_json::from_slice(&body).expect("parse gpu-telemetry json");
         assert_eq!(resp["success"], true);
         assert!(resp["encoder"].is_string());
 
         let (status, _, body) =
             handle_local_request("GET", "/api/studio/voice-presets", auth_headers(), None).await;
         assert_eq!(status, 200);
-        let resp: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        let resp: serde_json::Value = serde_json::from_slice(&body).expect("parse voice-presets json");
         assert_eq!(resp["success"], true);
         assert_eq!(resp["presets"]["aetheria"]["id"].as_str(), Some("aetheria"));
         assert_eq!(
@@ -163,7 +163,7 @@ mod tests {
         )
         .await;
         assert_eq!(status, 200);
-        let test_resp: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        let test_resp: serde_json::Value = serde_json::from_slice(&body).expect("parse test preset json");
         assert_eq!(test_resp["success"], false);
         assert!(test_resp["error"].is_string());
     }

@@ -719,7 +719,7 @@ fn fase5_modifier_strokefx_shapekey_brush_sequencer_compositor_wiring() {
                 id: "ribbon_fx".into(),
                 role: "fx".into(),
                 parent: None,
-                geometry: GeometryIntent::AnimeStroke {
+                geometry: GeometryIntent::StrokeFx {
                     points: vec![
                         StrokePoint {
                             pos: [-0.3, 0.0, 0.5],

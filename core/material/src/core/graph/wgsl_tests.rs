@@ -56,7 +56,7 @@ fn bevel_and_vector_transform_eval_and_wgsl_compile() {
         "GPU WGSL must explicitly reject shader bevel node: {wgsl_err}"
     );
 
-    let compiled = crate::core::graph::evaluator::CompiledGraph::compile(&g_bev, "test_bev").unwrap();
+    let compiled = crate::core::graph::evaluator::CompiledGraph::compile(&g_bev, "test_bev").expect("compile bevel graph");
     let sample = crate::core::graph::evaluator::SurfaceSample {
         position_obj: [0.0, 0.0, 0.0],
         position_world: [0.5, 0.0, 0.0],
@@ -84,9 +84,9 @@ fn bevel_and_vector_transform_eval_and_wgsl_compile() {
       "outputs": { "base_color": "vt", "roughness": "c", "metallic": "c", "height": "c", "ao": "c" }
     }"#;
     let g_vt: MaterialGraph = serde_json::from_str(vt_json).expect("parse vt");
-    let wgsl = compile_graph_wgsl(&g_vt).unwrap();
+    let wgsl = compile_graph_wgsl(&g_vt).expect("compile vector_transform wgsl");
     assert!(wgsl.contains("eval_graph"));
-    let compiled_vt = crate::core::graph::evaluator::CompiledGraph::compile(&g_vt, "test_vt").unwrap();
+    let compiled_vt = crate::core::graph::evaluator::CompiledGraph::compile(&g_vt, "test_vt").expect("compile vector_transform graph");
     let out_vt = compiled_vt.evaluate(&sample);
     assert!((out_vt.base_color[0] - 0.7).abs() < 1e-5, "vt={:?}", out_vt.base_color);
 
@@ -161,7 +161,7 @@ fn mat01_mat08_principled_sockets_mapping_and_normal_output_compile_and_eval() {
     assert!(wgsl.contains("euler_xyz_rotate"), "mapping rotation missing");
     assert!(wgsl.contains("normal: vec3<f32>"), "GraphOut.normal missing");
 
-    let compiled = crate::core::graph::evaluator::CompiledGraph::compile(&g, "mat01").unwrap();
+    let compiled = crate::core::graph::evaluator::CompiledGraph::compile(&g, "mat01").expect("compile mat01 graph");
     let (ev, aovs) = compiled.evaluate_with_aovs(&crate::core::graph::evaluator::SurfaceSample::default());
     assert!((ev.metallic - 0.9).abs() < 1e-5, "metallic not propagated: {}", ev.metallic);
     assert!((ev.roughness - 0.15).abs() < 1e-5, "roughness not propagated: {}", ev.roughness);
@@ -207,7 +207,7 @@ fn mat01_mat03_all_principled_sockets_and_wave_gabor_wgsl() {
     let graph: MaterialGraph = serde_json::from_str(json).expect("parse MAT-01/MAT-03 graph");
     let wgsl = compile_graph_wgsl(&graph).expect("WaveTexture + GaborTexture must compile to WGSL");
     assert!(wgsl.contains("wave_tex_fac") && wgsl.contains("gabor_tex_fac"));
-    let compiled = crate::core::graph::evaluator::CompiledGraph::compile(&graph, "mat01_03").unwrap();
+    let compiled = crate::core::graph::evaluator::CompiledGraph::compile(&graph, "mat01_03").expect("compile mat01_03 graph");
     let ev = compiled.evaluate(&crate::core::graph::evaluator::SurfaceSample::default());
     assert!((ev.coat_ior - 1.75).abs() < 1e-5);
     assert!((ev.sheen_roughness - 0.28).abs() < 1e-5);
@@ -319,7 +319,7 @@ fn mat01_mat02_mat08_wgsl_graph_out_cells_particle_point_info() {
     assert!(wgsl.contains("voronoi_cells_eval"));
     assert!(wgsl.contains("thin_film_thickness: f32"));
     assert!(wgsl.contains("coat_weight: f32"));
-    let cg = crate::core::graph::evaluator::CompiledGraph::compile(&graph, "mat01_08_exp").unwrap();
+    let cg = crate::core::graph::evaluator::CompiledGraph::compile(&graph, "mat01_08_exp").expect("compile mat01_08_exp graph");
     let ev = cg.evaluate(&crate::core::graph::evaluator::SurfaceSample::default());
     assert!((ev.transmission_dispersion_scale - 0.35).abs() < 1e-5);
     assert!((ev.transmission_dispersion_abbe_number - 45.0).abs() < 1e-5);
@@ -342,7 +342,7 @@ fn mat06_mat08_radial_tiling_squeeze_metallic_uv_stroke_and_mips() {
     let graph: MaterialGraph = serde_json::from_str(json).expect("parse MAT-08 graph");
     let wgsl = compile_graph_wgsl(&graph).expect("WGSL must compile RadialTiling + Squeeze + UvAlongStroke + BsdfMetallic");
     assert!(wgsl.contains("radial_tiling_eval"));
-    let cg = crate::core::graph::evaluator::CompiledGraph::compile(&graph, "mat08_extra").unwrap();
+    let cg = crate::core::graph::evaluator::CompiledGraph::compile(&graph, "mat08_extra").expect("compile mat08_extra graph");
     let ev = cg.evaluate(&crate::core::graph::evaluator::SurfaceSample::default());
     assert!(ev.roughness.is_finite() && ev.base_color.iter().all(|c| c.is_finite()));
 
@@ -389,7 +389,7 @@ fn mat06_mat08_hdr_rgbe_loader_and_remaining_5_nodes() {
     let graph: MaterialGraph = serde_json::from_str(json).expect("parse 5 nodes");
     let wgsl = compile_graph_wgsl(&graph).expect("WGSL must compile remaining 5 nodes");
     assert!(wgsl.contains("eval_graph"));
-    let cg = crate::core::graph::evaluator::CompiledGraph::compile(&graph, "mat08_5").unwrap();
+    let cg = crate::core::graph::evaluator::CompiledGraph::compile(&graph, "mat08_5").expect("compile mat08_5 graph");
     let ev = cg.evaluate(&crate::core::graph::evaluator::SurfaceSample::default());
     assert!(ev.base_color.iter().all(|c| c.is_finite()));
 }

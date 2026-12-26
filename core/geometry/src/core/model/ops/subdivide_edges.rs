@@ -307,13 +307,13 @@ pub fn subdivide_edge_list(
         nf.mat_id = src_face.mat_id;
         nf.face_set = src_face.face_set;
         if corners.iter().all(|c| c.uv.is_some()) {
-            nf.uvs = corners.iter().map(|c| c.uv.unwrap()).collect();
+            nf.uvs = corners.iter().filter_map(|c| c.uv).collect();
         }
         if corners.iter().all(|c| c.col.is_some()) {
-            nf.colors = corners.iter().map(|c| c.col.unwrap()).collect();
+            nf.colors = corners.iter().filter_map(|c| c.col).collect();
         }
         if corners.iter().all(|c| c.cn.is_some()) {
-            nf.corner_normals = corners.iter().map(|c| c.cn.unwrap()).collect();
+            nf.corner_normals = corners.iter().filter_map(|c| c.cn).collect();
         }
         out.faces.push(nf);
         if mesh.sharp_faces.contains(&src_fi) {

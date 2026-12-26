@@ -216,7 +216,8 @@ pub struct UnifiedExtractFaceSetInput {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum UnifiedStrokeFxInput {
-    AnimeStroke {
+    #[serde(alias = "animeStroke")]
+    StrokeFx {
         entity_id: String,
         points: Vec<geometry::stroke_fx::StrokePoint>,
         #[serde(default)]

@@ -1571,6 +1571,20 @@ fn direct_blender_gp_parity_suite() {
             },
         ];
 
+        #[cfg(target_os = "linux")]
+        const PLATFORM_DELTA_BUDGETS: &[KnownDeltaBudget] = &[
+            KnownDeltaBudget {
+                id: "29b_mod_weight_prox",
+                max_pos_err_m: 1e-4,
+                max_rad_err_m: 1e-4,
+                min_ssim: 0.99,
+                max_fg_de2000: 8.2,
+                reason: "Linux lavapipe software rasterizer stroke edge AA (fg_de=8.00 vs hardware 7.97)",
+            },
+        ];
+        #[cfg(not(target_os = "linux"))]
+        const PLATFORM_DELTA_BUDGETS: &[KnownDeltaBudget] = &[];
+
         let mut blocking = Vec::new();
         for r in &reports {
             if r.status == "FAIL" {
@@ -1578,7 +1592,10 @@ fn direct_blender_gp_parity_suite() {
             } else if r.status == "PARTIAL" {
                 let ssim = r.gpu_vs_blender.as_ref().map(|m| m.ssim).unwrap_or(0.0);
                 let fg_de = r.gpu_vs_blender.as_ref().map(|m| m.fg_de2000).unwrap_or(f64::INFINITY);
-                let budget = KNOWN_DELTA_BUDGETS.iter().find(|b| b.id == r.id);
+                let budget = PLATFORM_DELTA_BUDGETS
+                    .iter()
+                    .find(|b| b.id == r.id)
+                    .or_else(|| KNOWN_DELTA_BUDGETS.iter().find(|b| b.id == r.id));
                 match (strict_all, budget) {
                     (false, Some(b)) => {
                         if r.geometry.max_pos_err > b.max_pos_err_m

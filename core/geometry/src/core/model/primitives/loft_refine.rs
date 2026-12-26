@@ -166,7 +166,30 @@ pub(super) fn refine_loft_rings(
         u[s + 1] = u[s] + avg_len.max((z[s + 1] - z[s]).abs()).max(1e-9);
     }
 
-    let mz = pchip_slopes(&u, &z);
+    let mut mz = pchip_slopes(&u, &z);
+    for i in 0..(k - 1) {
+        let hi = (u[i + 1] - u[i]).max(1e-12);
+        let d = (z[i + 1] - z[i]) / hi;
+        if d.abs() <= 1e-15 {
+            mz[i] = 0.0;
+            mz[i + 1] = 0.0;
+        } else {
+            if mz[i] * d < 0.0 {
+                mz[i] = 0.0;
+            }
+            if mz[i + 1] * d < 0.0 {
+                mz[i + 1] = 0.0;
+            }
+            let alpha = mz[i] / d;
+            let beta = mz[i + 1] / d;
+            let r2 = alpha * alpha + beta * beta;
+            if r2 > 9.0 {
+                let tau = 3.0 / r2.sqrt();
+                mz[i] = tau * alpha * d;
+                mz[i + 1] = tau * beta * d;
+            }
+        }
+    }
     let mut mx = vec![vec![0.0; k]; segs];
     let mut my = vec![vec![0.0; k]; segs];
     for i in 0..segs {
@@ -514,4 +537,35 @@ pub(super) fn refine_sheet_grid(
 
     (out, warning)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::refine_loft_rings;
+
+    #[test]
+    fn refine_loft_rings_preserves_monotonic_z_across_steep_profile_jumps() {
+        let ring = |r: f64| -> Vec<(f64, f64)> {
+            (0..12)
+                .map(|i| {
+                    let a = std::f64::consts::TAU * (i as f64) / 12.0;
+                    (r * a.cos(), r * a.sin())
+                })
+                .collect()
+        };
+        let rings = vec![
+            (0.110, ring(0.08)),
+            (0.112, ring(0.08)),
+            (0.114, ring(0.064)),
+            (0.116, ring(0.064)),
+            (0.118, ring(0.08)),
+            (0.120, ring(0.08)),
+        ];
+        let (refined, _) = refine_loft_rings(&rings, 50_000, false);
+        assert!(refined.len() > rings.len());
+        for w in refined.windows(2) {
+            assert!(w[1].0 > w[0].0, "non-monotone refined z: {} <= {}", w[1].0, w[0].0);
+        }
+    }
+}
+
 

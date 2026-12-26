@@ -224,8 +224,9 @@ pub fn bind_surface_deform(
                 best = Some((d, *tri, bary));
             }
         }
-        let (_, tri, bary) = best.unwrap();
-        out.push(SurfaceDeformPin { tri, bary });
+        if let Some((_, tri, bary)) = best {
+            out.push(SurfaceDeformPin { tri, bary });
+        }
     }
     Ok(out)
 }
@@ -968,7 +969,7 @@ pub fn bake_twist_bones_for_mesh(
         }
         let twist_slots: Vec<usize> = twist_ids
             .iter()
-            .map(|tid| binding.bone_names.iter().position(|n| n == tid).unwrap())
+            .filter_map(|tid| binding.bone_names.iter().position(|n| n == tid))
             .collect();
         for (vi, vw) in binding.vertex_weights.iter_mut().enumerate() {
             let Some(slot) = (0..4).find(|&s| vw.bones[s] == limb_slot && vw.weights[s] > 1e-9) else {
@@ -1021,10 +1022,11 @@ fn bake_twist_bones_insert_only(
         twist_ids.push(id.clone());
         parent = id;
     }
-    let last = twist_ids.last().cloned().unwrap();
-    for child_id in &children {
-        if let Some(cb) = skel.bones.get_mut(child_id) {
-            cb.parent = Some(last.clone());
+    if let Some(last) = twist_ids.last() {
+        for child_id in &children {
+            if let Some(cb) = skel.bones.get_mut(child_id) {
+                cb.parent = Some(last.clone());
+            }
         }
     }
     Ok(twist_ids)

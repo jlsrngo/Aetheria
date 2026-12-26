@@ -1847,10 +1847,15 @@ pub(crate) fn eval_curve(points: &[[f32; 2]], x: f32) -> Result<f32, String> {
     if pts.len() == 1 || x <= pts[0][0] {
         return Ok(pts[0][1]);
     }
-    if x >= pts.last().unwrap()[0] {
-        return Ok(pts.last().unwrap()[1]);
+    let Some(last) = pts.last() else {
+        return Ok(0.0);
+    };
+    if x >= last[0] {
+        return Ok(last[1]);
     }
-    let seg = pts.windows(2).position(|w| x >= w[0][0] && x <= w[1][0]).unwrap();
+    let Some(seg) = pts.windows(2).position(|w| x >= w[0][0] && x <= w[1][0]) else {
+        return Ok(last[1]);
+    };
     let p1 = pts[seg];
     let p2 = pts[seg + 1];
     let p0 = if seg > 0 { pts[seg - 1] } else { p1 };
@@ -1877,7 +1882,7 @@ pub(crate) fn eval_curve_wrapped(points: &[[f32; 2]], x: f32) -> Result<f32, Str
     let mut pts = sorted_curve_points(points);
     if pts.len() >= 2 {
         let first = pts[0];
-        let last = *pts.last().unwrap();
+        let last = pts.last().copied().unwrap_or(first);
         let mut extended = vec![[last[0] - 1.0, last[1]]];
         extended.extend_from_slice(&pts);
         extended.push([first[0] + 1.0, first[1]]);

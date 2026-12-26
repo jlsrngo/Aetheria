@@ -307,7 +307,7 @@ pub fn dissolve_verts(
                     break cur;
                 }
                 if let Some(pos) = chain.iter().position(|&x| x == cur) {
-                    break *chain[pos..].iter().min().unwrap();
+                    break chain[pos..].iter().min().copied().unwrap_or(cur);
                 }
                 chain.push(cur);
                 cur = remap[cur];

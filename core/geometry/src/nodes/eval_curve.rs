@@ -412,16 +412,16 @@ pub(super) fn eval_set_curve_handle_type(
                     curve_int_attribute(&attributes, "handle_type_right", points.len(), 0);
                 let ranges = super::curve::split_spline_ranges(points.len(), &attributes);
                 let spline_vecs: Vec<Vec<Vec3>> = ranges.iter().map(|&(s, e)| points[s..e].to_vec()).collect();
+                let topo = std::sync::Arc::new(CurveTopology::with_types(
+                    &spline_vecs,
+                    vec![spline_type.code(); spline_vecs.len()],
+                    left_codes.clone(),
+                    right_codes.clone(),
+                ));
                 let parent = FieldContext {
-                    curve_topology: Some(std::sync::Arc::new(CurveTopology::with_types(
-                        &spline_vecs,
-                        vec![spline_type.code(); spline_vecs.len()],
-                        left_codes.clone(),
-                        right_codes.clone(),
-                    ))),
+                    curve_topology: Some(topo.clone()),
                     ..Default::default()
                 };
-                let topo = parent.curve_topology.clone().unwrap();
                 for gi in 0..points.len() {
                     let selected = match selection_field {
                         Some(sel) => sel.eval(&topo.point_context(gi, &parent)) > 0.5,

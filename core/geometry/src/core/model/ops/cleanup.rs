@@ -56,14 +56,15 @@ pub fn remove_doubles(mesh: &PolyMesh, dist: f64, op_id: u32) -> Result<PolyMesh
                 centroid += mesh.verts[vi];
             }
             centroid = centroid * (1.0 / members.len() as f64);
-            *members
+            members
                 .iter()
                 .min_by(|&&a, &&b| {
                     let da = (mesh.verts[a] - centroid).len_sq();
                     let db = (mesh.verts[b] - centroid).len_sq();
                     da.total_cmp(&db).then(a.cmp(&b))
                 })
-                .unwrap()
+                .copied()
+                .unwrap_or(members[0])
         };
         targets.push(target);
         for &vi in members {

@@ -275,12 +275,28 @@ impl BakeLock {
             return Err("[CHECK] not an AETHBAKE1 bake bundle".into());
         }
         let mut pos = 9usize;
-        let count = u32::from_le_bytes(take(bytes, &mut pos, 4, "count")?.try_into().unwrap());
+        let count = u32::from_le_bytes(
+            take(bytes, &mut pos, 4, "count")?
+                .try_into()
+                .map_err(|_| "invalid count bytes".to_string())?,
+        );
         let mut frames = BTreeMap::new();
         for i in 0..count {
-            let frame = i32::from_le_bytes(take(bytes, &mut pos, 4, "frame")?.try_into().unwrap());
-            let hash = u64::from_le_bytes(take(bytes, &mut pos, 8, "hash")?.try_into().unwrap());
-            let len = u32::from_le_bytes(take(bytes, &mut pos, 4, "len")?.try_into().unwrap()) as usize;
+            let frame = i32::from_le_bytes(
+                take(bytes, &mut pos, 4, "frame")?
+                    .try_into()
+                    .map_err(|_| "invalid frame bytes".to_string())?,
+            );
+            let hash = u64::from_le_bytes(
+                take(bytes, &mut pos, 8, "hash")?
+                    .try_into()
+                    .map_err(|_| "invalid hash bytes".to_string())?,
+            );
+            let len = u32::from_le_bytes(
+                take(bytes, &mut pos, 4, "len")?
+                    .try_into()
+                    .map_err(|_| "invalid len bytes".to_string())?,
+            ) as usize;
             let payload = take(bytes, &mut pos, len, "payload")?.to_vec();
             if crate::linked_datablocks::fnv1a64(&payload) != hash {
                 return Err(format!("[CHECK] bake frame {frame} (entry {i}) hash mismatch"));

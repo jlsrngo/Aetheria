@@ -75,7 +75,11 @@ impl PolyMesh {
             return Ok(());
         }
         self.store_active_uv_layer();
-        let layer = self.uv_layers.get(name).unwrap().clone();
+        let layer = self
+            .uv_layers
+            .get(name)
+            .ok_or_else(|| format!("[CHECK] unknown uv layer '{name}'"))?
+            .clone();
         self.load_layer_into_faces(&layer);
         self.active_uv_layer = Some(name.to_string());
         Ok(())

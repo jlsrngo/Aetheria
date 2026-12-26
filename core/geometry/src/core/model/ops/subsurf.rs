@@ -1033,9 +1033,8 @@ fn subdivide_uv_channel<'a>(
         u_edge_sum[b][1] += raw_mid[1];
         u_edge_cnt[b] += 1;
 
-        if fs_ab.len() == 1 && fs_ba.is_some_and(|v| v.len() == 1) {
-            let f0 = fs_ab[0];
-            let f1 = fs_ba.unwrap()[0];
+        if let ([f0], Some([f1])) = (fs_ab.as_slice(), fs_ba.map(Vec::as_slice)) {
+            let (f0, f1) = (*f0, *f1);
             edge_mid_pos.insert(
                 key,
                 [

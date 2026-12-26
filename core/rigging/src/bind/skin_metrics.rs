@@ -172,7 +172,7 @@ impl ScalarStats {
             mean: v.iter().sum::<f64>() / v.len() as f64,
             median: quantile_sorted(&v, 0.5),
             p90: quantile_sorted(&v, 0.9),
-            max: *v.last().unwrap(),
+            max: v.last().copied().unwrap_or(0.0),
         }
     }
 }

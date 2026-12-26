@@ -889,8 +889,7 @@ pub(super) fn eval_node_tail(
                     let frame = ctx.frame as f32;
                     let pos = if frame <= sorted[0][0] {
                         [sorted[0][1], sorted[0][2], 0.0]
-                    } else if frame >= sorted.last().unwrap()[0] {
-                        let last = sorted.last().unwrap();
+                    } else if let Some(last) = sorted.last().filter(|last| frame >= last[0]) {
                         [last[1], last[2], 0.0]
                     } else {
                         let mut p = [0.0f32; 3];

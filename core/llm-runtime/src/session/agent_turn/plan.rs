@@ -337,7 +337,9 @@ pub fn validate_task_plan(plan: &TaskPlan) -> Result<Vec<Vec<String>>, PlanValid
         let wave_len = q.len();
         let mut wave = Vec::with_capacity(wave_len);
         for _ in 0..wave_len {
-            let cur = q.pop_front().unwrap();
+            let Some(cur) = q.pop_front() else {
+                break;
+            };
             visited.insert(cur.clone());
             wave.push(cur.clone());
             if let Some(children) = dependents.get(&cur) {

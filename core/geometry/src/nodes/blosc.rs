@@ -17,9 +17,9 @@ pub fn blosc_decompress(src: &[u8]) -> Result<Vec<u8>, String> {
     let compversion = src[1];
     let flags = src[2];
     let typesize = src[3] as usize;
-    let nbytes = i32::from_le_bytes(src[4..8].try_into().unwrap());
-    let blocksize = i32::from_le_bytes(src[8..12].try_into().unwrap());
-    let cbytes = i32::from_le_bytes(src[12..16].try_into().unwrap());
+    let nbytes = i32::from_le_bytes([src[4], src[4 + 1], src[4 + 2], src[4 + 3]]);
+    let blocksize = i32::from_le_bytes([src[8], src[8 + 1], src[8 + 2], src[8 + 3]]);
+    let cbytes = i32::from_le_bytes([src[12], src[12 + 1], src[12 + 2], src[12 + 3]]);
     if flags & 0x08 != 0 {
         return Err(err("reserved flag bit set"));
     }
@@ -69,9 +69,8 @@ pub fn blosc_decompress(src: &[u8]) -> Result<Vec<u8>, String> {
     let dont_split = flags & 0x10 != 0;
     let mut out = Vec::with_capacity(nbytes);
     for j in 0..nblocks {
-        let bstart = i32::from_le_bytes(
-            frame[16 + 4 * j..20 + 4 * j].try_into().unwrap(),
-        );
+        let bo = 16 + 4 * j;
+        let bstart = i32::from_le_bytes([frame[bo], frame[bo + 1], frame[bo + 2], frame[bo + 3]]);
         if bstart < 0 || (bstart as usize) < bstarts_end || (bstart as usize) >= cbytes {
             return Err(err("block start offset out of range"));
         }
@@ -113,7 +112,7 @@ fn decompress_block(
         if off + 4 > frame.len() {
             return Err(err("truncated split header"));
         }
-        let cbytes = i32::from_le_bytes(frame[off..off + 4].try_into().unwrap());
+        let cbytes = i32::from_le_bytes([frame[off], frame[off + 1], frame[off + 2], frame[off + 3]]);
         off += 4;
         if cbytes < 0 || off + cbytes as usize > frame.len() {
             return Err(err("split size out of range"));
@@ -324,7 +323,7 @@ fn bitunshuffle(src: &[u8], typesize: usize, blocksize: usize) -> Vec<u8> {
     while jj < 8 * elem {
         let mut base = 0usize;
         while base + 8 * elem <= blocksize {
-            let mut x = u64::from_le_bytes(tmp[base + jj..base + jj + 8].try_into().unwrap());
+            let mut x = u64::from_le_bytes([tmp[base + jj], tmp[base + jj + 1], tmp[base + jj + 2], tmp[base + jj + 3], tmp[base + jj + 4], tmp[base + jj + 5], tmp[base + jj + 6], tmp[base + jj + 7]]);
             x = trans_bit_8x8(x);
             for kk in 0..8 {
                 out[base + jj / 8 + kk * elem] = (x >> (8 * kk)) as u8;
@@ -429,7 +428,7 @@ mod tests {
         let nbyte_row = src.len() / 8;
         let mut tmp2 = vec![0u8; src.len()];
         for idx in 0..nbyte_row {
-            let mut x = u64::from_le_bytes(tmp[idx * 8..idx * 8 + 8].try_into().unwrap());
+            let mut x = u64::from_le_bytes([tmp[idx * 8], tmp[idx * 8 + 1], tmp[idx * 8 + 2], tmp[idx * 8 + 3], tmp[idx * 8 + 4], tmp[idx * 8 + 5], tmp[idx * 8 + 6], tmp[idx * 8 + 7]]);
             x = trans_bit_8x8(x);
             for kk in 0..8 {
                 tmp2[kk * nbyte_row + idx] = (x >> (8 * kk)) as u8;

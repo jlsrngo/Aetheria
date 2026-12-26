@@ -29,7 +29,7 @@ async fn unified_studio_http_build_evaluate_render_export_and_isolation() {
         "production build without constructionIr must return 400: {}",
         String::from_utf8_lossy(&body_missing)
     );
-    let err_json: serde_json::Value = serde_json::from_slice(&body_missing).unwrap();
+    let err_json: serde_json::Value = serde_json::from_slice(&body_missing).expect("bridge test value");
     assert_eq!(err_json["success"], false);
     assert!(
         err_json["error"]
@@ -83,12 +83,12 @@ async fn unified_studio_http_build_evaluate_render_export_and_isolation() {
         "custom ConstructionIr build failed: {}",
         String::from_utf8_lossy(&body_custom)
     );
-    let custom_json: serde_json::Value = serde_json::from_slice(&body_custom).unwrap();
-    assert_eq!(custom_json["data"]["entities"].as_array().unwrap().len(), 2);
-    assert_eq!(custom_json["data"]["motionFrameCount"].as_u64().unwrap(), 0);
+    let custom_json: serde_json::Value = serde_json::from_slice(&body_custom).expect("bridge test value");
+    assert_eq!(custom_json["data"]["entities"].as_array().expect("bridge test value").len(), 2);
+    assert_eq!(custom_json["data"]["motionFrameCount"].as_u64().expect("bridge test value"), 0);
     assert!(custom_json["data"]["sequence"]["sequence"]
         .as_array()
-        .unwrap()
+        .expect("bridge test value")
         .is_empty());
 
     let build_payload = serde_json::json!({
@@ -110,41 +110,41 @@ async fn unified_studio_http_build_evaluate_render_export_and_isolation() {
         "build response: {}",
         String::from_utf8_lossy(&body)
     );
-    let build_json: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    let build_json: serde_json::Value = serde_json::from_slice(&body).expect("bridge test value");
     assert_eq!(build_json["success"], true);
-    let scene_id = build_json["data"]["sceneId"].as_str().unwrap().to_string();
-    assert_eq!(build_json["data"]["entities"].as_array().unwrap().len(), 17);
+    let scene_id = build_json["data"]["sceneId"].as_str().expect("bridge test value").to_string();
+    assert_eq!(build_json["data"]["entities"].as_array().expect("bridge test value").len(), 17);
     assert!(build_json["data"]["rigHygiene"]["passed"]
         .as_bool()
-        .unwrap());
+        .expect("bridge test value"));
     assert!(
         build_json["data"]["rigHygiene"]["boneCount"]
             .as_u64()
-            .unwrap()
+            .expect("bridge test value")
             >= 14
     );
     assert!(
         build_json["data"]["rigHygiene"]["bindingCount"]
             .as_u64()
-            .unwrap()
+            .expect("bridge test value")
             >= 15
     );
     assert_eq!(
         build_json["data"]["rigHygiene"]["nonUnitWeightVertices"]
             .as_u64()
-            .unwrap(),
+            .expect("bridge test value"),
         0
     );
     let torso_ent = build_json["data"]["entities"]
         .as_array()
-        .unwrap()
+        .expect("bridge test value")
         .iter()
         .find(|e| e["id"] == "torso")
         .expect("torso entity");
     assert!(
         torso_ent["conditioningProvenance"]["outputVerts"]
             .as_u64()
-            .unwrap()
+            .expect("bridge test value")
             > 0
     );
     assert!(torso_ent["conditioningProvenance"]["preservedUvs"].is_boolean());
@@ -155,33 +155,33 @@ async fn unified_studio_http_build_evaluate_render_export_and_isolation() {
     assert_eq!(
         build_json["data"]["clothBindings"]
             .as_array()
-            .unwrap()
+            .expect("bridge test value")
             .len(),
         1
     );
     assert_eq!(build_json["data"]["clothBindings"][0]["entityId"], "cloak");
     assert!(!build_json["data"]["clothBindings"][0]["pinnedVertices"]
         .as_array()
-        .unwrap()
+        .expect("bridge test value")
         .is_empty());
     assert!(!build_json["data"]["clothBindings"][0]["restPositionsYup"]
         .as_array()
-        .unwrap()
+        .expect("bridge test value")
         .is_empty());
     assert!(!build_json["data"]["clothBindings"][0]["indices"]
         .as_array()
-        .unwrap()
+        .expect("bridge test value")
         .is_empty());
     assert!(
         !build_json["data"]["sequence"]["sequence"]
             .as_array()
-            .unwrap()
+            .expect("bridge test value")
             .is_empty(),
         "build response must return active compiled CharacterActionSequence"
     );
     let cloak_y0 = build_json["data"]["clothBindings"][0]["restPositionsYup"][0][1]
         .as_f64()
-        .unwrap();
+        .expect("bridge test value");
 
     let eval_payload = serde_json::json!({
         "sceneId": scene_id,
@@ -203,14 +203,14 @@ async fn unified_studio_http_build_evaluate_render_export_and_isolation() {
         "evaluate response: {}",
         String::from_utf8_lossy(&body)
     );
-    let eval_json: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    let eval_json: serde_json::Value = serde_json::from_slice(&body).expect("bridge test value");
     assert_eq!(eval_json["success"], true);
     assert_eq!(eval_json["data"]["partCount"], 17);
     assert!(eval_json["data"]["bonePoses"]["root"].is_object());
-    assert!(eval_json["data"]["clothMaxDisplacement"].as_f64().unwrap() > 0.0);
+    assert!(eval_json["data"]["clothMaxDisplacement"].as_f64().expect("bridge test value") > 0.0);
     assert!(!eval_json["data"]["bodyCapsules"]
         .as_array()
-        .unwrap()
+        .expect("bridge test value")
         .is_empty());
 
     let render_payload = serde_json::json!({
@@ -234,11 +234,11 @@ async fn unified_studio_http_build_evaluate_render_export_and_isolation() {
         "render response: {}",
         String::from_utf8_lossy(&body)
     );
-    let render_json: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    let render_json: serde_json::Value = serde_json::from_slice(&body).expect("bridge test value");
     assert_eq!(render_json["success"], true);
     let png_bytes = base64::engine::general_purpose::STANDARD
-        .decode(render_json["data"]["pngBase64"].as_str().unwrap())
-        .unwrap();
+        .decode(render_json["data"]["pngBase64"].as_str().expect("bridge test value"))
+        .expect("bridge test value");
     assert_eq!(&png_bytes[0..4], b"\x89PNG");
 
     let render_payload_2 = serde_json::json!({
@@ -262,10 +262,10 @@ async fn unified_studio_http_build_evaluate_render_export_and_isolation() {
         "second render response: {}",
         String::from_utf8_lossy(&body2)
     );
-    let render_json_2: serde_json::Value = serde_json::from_slice(&body2).unwrap();
+    let render_json_2: serde_json::Value = serde_json::from_slice(&body2).expect("bridge test value");
     let png_bytes_2 = base64::engine::general_purpose::STANDARD
-        .decode(render_json_2["data"]["pngBase64"].as_str().unwrap())
-        .unwrap();
+        .decode(render_json_2["data"]["pngBase64"].as_str().expect("bridge test value"))
+        .expect("bridge test value");
     assert_eq!(&png_bytes_2[0..4], b"\x89PNG");
     assert_ne!(
         png_bytes, png_bytes_2,
@@ -296,7 +296,7 @@ async fn unified_studio_http_build_evaluate_render_export_and_isolation() {
         "pick response: {}",
         String::from_utf8_lossy(&body_pick)
     );
-    let pick_json: serde_json::Value = serde_json::from_slice(&body_pick).unwrap();
+    let pick_json: serde_json::Value = serde_json::from_slice(&body_pick).expect("bridge test value");
     assert!(
         pick_json["data"]["entityId"].as_str().is_some(),
         "center viewport ray must pick a 3D character entity: {pick_json}"
@@ -327,26 +327,26 @@ async fn unified_studio_http_build_evaluate_render_export_and_isolation() {
         "edit response: {}",
         String::from_utf8_lossy(&body_edit)
     );
-    let edit_json: serde_json::Value = serde_json::from_slice(&body_edit).unwrap();
+    let edit_json: serde_json::Value = serde_json::from_slice(&body_edit).expect("bridge test value");
     let cloak_after = edit_json["data"]["entities"]
         .as_array()
-        .unwrap()
+        .expect("bridge test value")
         .iter()
         .find(|e| e["id"] == "cloak")
         .expect("cloak entity after edit");
-    assert!(cloak_after["meshRevision"].as_u64().unwrap() >= 2);
-    assert!((cloak_after["roughness"].as_f64().unwrap() - 0.25).abs() < 1e-3);
+    assert!(cloak_after["meshRevision"].as_u64().expect("bridge test value") >= 2);
+    assert!((cloak_after["roughness"].as_f64().expect("bridge test value") - 0.25).abs() < 1e-3);
     assert_eq!(cloak_after["hasBakedMaterial"], true);
     let cloak_y1 = edit_json["data"]["clothBindings"][0]["restPositionsYup"][0][1]
         .as_f64()
-        .unwrap();
+        .expect("bridge test value");
     assert!(
         (cloak_y1 - cloak_y0 - 0.12).abs() < 0.02,
         "Transform gizmo on cloth entity must resync XPBD/ClothBindingSpec rest mesh (y0={cloak_y0:.3}, y1={cloak_y1:.3})"
     );
     {
-        let reg = super::scene_registry().lock().unwrap();
-        let sc = reg.get(&scene_id).unwrap();
+        let reg = super::scene_registry().lock().expect("bridge test value");
+        let sc = reg.get(&scene_id).expect("bridge test value");
         let (maps, _) = sc.baked_materials.get("cloak").expect("rebaked cloak maps");
         let n = (maps.orm.pixels.len() / 4).max(1) as f32;
         let mean_g: f32 = maps
@@ -390,18 +390,18 @@ async fn unified_studio_http_build_evaluate_render_export_and_isolation() {
         "mesh response: {}",
         String::from_utf8_lossy(&body_mesh)
     );
-    let mesh_json: serde_json::Value = serde_json::from_slice(&body_mesh).unwrap();
-    let mesh_parts = mesh_json["data"]["parts"].as_array().unwrap();
+    let mesh_json: serde_json::Value = serde_json::from_slice(&body_mesh).expect("bridge test value");
+    let mesh_parts = mesh_json["data"]["parts"].as_array().expect("bridge test value");
     assert_eq!(mesh_parts.len(), 17);
     let cloak_mesh = mesh_parts
         .iter()
         .find(|p| p["id"] == "cloak")
         .expect("cloak mesh part");
     assert_eq!(cloak_mesh["isCloth"], true);
-    assert!(!cloak_mesh["positions"].as_array().unwrap().is_empty());
+    assert!(!cloak_mesh["positions"].as_array().expect("bridge test value").is_empty());
     assert!(!mesh_json["data"]["clothPinTargets"]["cloak"]
         .as_array()
-        .unwrap()
+        .expect("bridge test value")
         .is_empty());
 
     let tr_payload = serde_json::json!({
@@ -425,10 +425,10 @@ async fn unified_studio_http_build_evaluate_render_export_and_isolation() {
         "transparent render response: {}",
         String::from_utf8_lossy(&body_tr)
     );
-    let tr_json: serde_json::Value = serde_json::from_slice(&body_tr).unwrap();
+    let tr_json: serde_json::Value = serde_json::from_slice(&body_tr).expect("bridge test value");
     let tr_png = base64::engine::general_purpose::STANDARD
-        .decode(tr_json["data"]["pngBase64"].as_str().unwrap())
-        .unwrap();
+        .decode(tr_json["data"]["pngBase64"].as_str().expect("bridge test value"))
+        .expect("bridge test value");
     let (_tr_w, _tr_h, tr_rgba) =
         render_gpu::decode_rgba_image(&tr_png).expect("decode transparent PNG");
     assert_eq!(
@@ -461,11 +461,11 @@ async fn unified_studio_http_build_evaluate_render_export_and_isolation() {
         "ragdoll+keyframe edit: {}",
         String::from_utf8_lossy(&body_kr)
     );
-    let kr_json: serde_json::Value = serde_json::from_slice(&body_kr).unwrap();
+    let kr_json: serde_json::Value = serde_json::from_slice(&body_kr).expect("bridge test value");
     assert_eq!(kr_json["data"]["ragdollEnabled"], true);
-    assert!(kr_json["data"]["ragdollBodyCount"].as_u64().unwrap() >= 12);
+    assert!(kr_json["data"]["ragdollBodyCount"].as_u64().expect("bridge test value") >= 12);
     assert_eq!(
-        kr_json["data"]["boneKeyframes"].as_array().unwrap().len(),
+        kr_json["data"]["boneKeyframes"].as_array().expect("bridge test value").len(),
         2
     );
 
@@ -483,7 +483,7 @@ async fn unified_studio_http_build_evaluate_render_export_and_isolation() {
     )
     .await;
     assert_eq!(st_er, 200);
-    let er_json: serde_json::Value = serde_json::from_slice(&body_er).unwrap();
+    let er_json: serde_json::Value = serde_json::from_slice(&body_er).expect("bridge test value");
     assert_eq!(er_json["data"]["ragdollEnabled"], true);
 
     let dis_rag_payload = serde_json::json!({
@@ -531,11 +531,11 @@ async fn unified_studio_http_build_evaluate_render_export_and_isolation() {
         "extended brush/extract failed: {}",
         String::from_utf8_lossy(&body_bx)
     );
-    let bx_json: serde_json::Value = serde_json::from_slice(&body_bx).unwrap();
+    let bx_json: serde_json::Value = serde_json::from_slice(&body_bx).expect("bridge test value");
     assert!(
         bx_json["data"]["entities"]
             .as_array()
-            .unwrap()
+            .expect("bridge test value")
             .iter()
             .any(|e| e["id"] == "cloak_fs0"),
         "extractFaceSet must register new entity 'cloak_fs0'"
@@ -564,7 +564,7 @@ async fn unified_studio_http_build_evaluate_render_export_and_isolation() {
         "retopoLandmarks failed: {}",
         String::from_utf8_lossy(&body_rt)
     );
-    let rt_json: serde_json::Value = serde_json::from_slice(&body_rt).unwrap();
+    let rt_json: serde_json::Value = serde_json::from_slice(&body_rt).expect("bridge test value");
     assert_eq!(
         rt_json["success"], true,
         "retopoLandmarks response must succeed: {}",
@@ -572,7 +572,7 @@ async fn unified_studio_http_build_evaluate_render_export_and_isolation() {
     );
     let rev_before = bx_json["data"]["entities"]
         .as_array()
-        .unwrap()
+        .expect("bridge test value")
         .iter()
         .find(|e| e["id"] == "cloak_fs0")
         .expect("cloak_fs0 before retopo")["meshRevision"]
@@ -580,7 +580,7 @@ async fn unified_studio_http_build_evaluate_render_export_and_isolation() {
         .expect("meshRevision before retopo");
     let rev_after = rt_json["data"]["entities"]
         .as_array()
-        .unwrap()
+        .expect("bridge test value")
         .iter()
         .find(|e| e["id"] == "cloak_fs0")
         .expect("cloak_fs0 after retopo")["meshRevision"]
@@ -609,12 +609,12 @@ async fn unified_studio_http_build_evaluate_render_export_and_isolation() {
         "export response: {}",
         String::from_utf8_lossy(&body)
     );
-    let export_json: serde_json::Value = serde_json::from_slice(&body).unwrap();
+    let export_json: serde_json::Value = serde_json::from_slice(&body).expect("bridge test value");
     assert_eq!(export_json["success"], true);
     assert_eq!(export_json["data"]["validated"], true);
     let glb_bytes = base64::engine::general_purpose::STANDARD
-        .decode(export_json["data"]["glbBase64"].as_str().unwrap())
-        .unwrap();
+        .decode(export_json["data"]["glbBase64"].as_str().expect("bridge test value"))
+        .expect("bridge test value");
     assert_eq!(&glb_bytes[0..4], b"glTF");
 
     let tmp_ws = std::env::temp_dir().join("aetheria_unified_export_test_ws");

@@ -1242,7 +1242,7 @@ fn path_point_at(path: &[Vec3], cum: &[f32], t: f32) -> (Vec3, usize, f32) {
         i += 1;
     }
     if i + 1 >= path.len() {
-        return (*path.last().unwrap(), path.len() - 1, 0.0);
+        return (path.last().copied().unwrap_or(Vec3::ZERO), path.len() - 1, 0.0);
     }
     let seg = (cum[i + 1] - cum[i]).max(1e-12);
     let f = ((target - cum[i]) / seg).clamp(0.0, 1.0);
@@ -1293,7 +1293,11 @@ fn sphere_tail_on_path(
             return (tail, pos, seg);
         }
     }
-    (*path.last().unwrap(), 1.0, path.len().saturating_sub(2))
+    (
+        path.last().copied().unwrap_or(Vec3::ZERO),
+        1.0,
+        path.len().saturating_sub(2),
+    )
 }
 
 #[expect(clippy::too_many_arguments, reason = "explicit kernel/pipeline parameters match existing public/internal call contract without wrapper allocation")]

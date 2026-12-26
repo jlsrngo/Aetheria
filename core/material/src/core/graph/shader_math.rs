@@ -438,7 +438,7 @@ pub fn eval_mix_rotation(a_euler: [f32; 3], b_euler: [f32; 3], t: f32) -> [f32; 
         dot = -dot;
     }
     let q = if dot > 0.999_999 {
-        quat_normalize(qa.iter().zip(qb.iter()).map(|(x, y)| x + (y - x) * t).collect::<Vec<_>>().try_into().unwrap())
+        quat_normalize(std::array::from_fn(|i| qa[i] + (qb[i] - qa[i]) * t))
     } else {
         let theta = dot.clamp(-1.0, 1.0).acos();
         let sin_t = theta.sin();
@@ -1163,22 +1163,22 @@ mod tests {
             blend: 0.0,
             ..Default::default()
         };
-        let center = sample_image_texture(&img, [0.5, 0.5]).unwrap();
+        let center = sample_image_texture(&img, [0.5, 0.5]).expect("sample center");
         assert!(center.iter().all(|c| (*c - 0.25).abs() < 1e-6), "bilinear center must average all texels: {center:?}");
-        let corner = sample_image_texture(&img, [0.25, 0.25]).unwrap();
+        let corner = sample_image_texture(&img, [0.25, 0.25]).expect("sample corner");
         assert_eq!(corner, [0.0, 0.0, 0.0]);
-        let wrapped = sample_image_texture(&img, [1.25, 0.25]).unwrap();
+        let wrapped = sample_image_texture(&img, [1.25, 0.25]).expect("sample wrapped");
         assert_eq!(wrapped, corner);
         let mut img2 = img.clone();
         img2.interpolation = ImageInterp::Closest;
-        assert_eq!(sample_image_texture(&img2, [0.9, 0.1]).unwrap(), [1.0, 0.0, 0.0]);
+        assert_eq!(sample_image_texture(&img2, [0.9, 0.1]).expect("sample closest"), [1.0, 0.0, 0.0]);
         let mut img3 = img.clone();
         img3.extension = ImageExtension::Clip;
-        assert_eq!(sample_image_texture(&img3, [1.5, 0.5]).unwrap(), [0.0, 0.0, 0.0]);
+        assert_eq!(sample_image_texture(&img3, [1.5, 0.5]).expect("sample clipped"), [0.0, 0.0, 0.0]);
         let mut img4 = img.clone();
         img4.srgb = true;
         img4.pixels = vec![[0.5; 3]; 4];
-        let dec = sample_image_texture(&img4, [0.5, 0.5]).unwrap();
+        let dec = sample_image_texture(&img4, [0.5, 0.5]).expect("sample srgb");
         assert!((dec[0] - 0.21404114).abs() < 1e-5, "sRGB 0.5 decode: {dec:?}");
 
         let mut img5 = img.clone();
@@ -1195,9 +1195,9 @@ mod tests {
                 alpha: vec![0.6],
             },
         );
-        let rgba_nc = sample_image_texture_rgba(&img5, [0.5, 0.5]).unwrap();
+        let rgba_nc = sample_image_texture_rgba(&img5, [0.5, 0.5]).expect("sample non-color rgba");
         assert!((rgba_nc[0] - 0.5).abs() < 1e-5 && (rgba_nc[3] - 0.5).abs() < 1e-5);
-        let rgba_udim = sample_image_texture_rgba(&img5, [1.5, 0.5]).unwrap();
+        let rgba_udim = sample_image_texture_rgba(&img5, [1.5, 0.5]).expect("sample udim rgba");
         assert!((rgba_udim[0] - 0.8).abs() < 1e-5 && (rgba_udim[3] - 0.6).abs() < 1e-5);
     }
 }

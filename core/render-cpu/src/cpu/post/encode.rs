@@ -955,12 +955,12 @@ mod tests {
             }
         }
         let mut out = Vec::new();
-        let mut enc = StreamPngEncoder::new(&mut out, w, h).unwrap();
+        let mut enc = StreamPngEncoder::new(&mut out, w, h).expect("create stream PNG encoder");
         let stride = (w * 4) as usize;
         for y in 0..h as usize {
-            enc.write_row(&rgba[y * stride..(y + 1) * stride]).unwrap();
+            enc.write_row(&rgba[y * stride..(y + 1) * stride]).expect("write PNG row");
         }
-        enc.finish().unwrap();
+        enc.finish().expect("finish stream PNG");
 
         let (dw, dh, decoded) = decode_png_rgba(&out).expect("stream PNG must decode cleanly");
         assert_eq!((dw, dh), (w, h));
@@ -986,31 +986,31 @@ mod tests {
 
         let (tw, th) = (5u32, 3u32);
         let rgba8: Vec<u8> = (0..(tw * th * 4) as usize).map(|i| (i % 251) as u8).collect();
-        let tiff = encode_tiff_rgba(tw, th, &rgba8, 8).unwrap();
+        let tiff = encode_tiff_rgba(tw, th, &rgba8, 8).expect("encode TIFF");
         assert_eq!(&tiff[0..2], b"II");
-        assert_eq!(u16::from_le_bytes(tiff[2..4].try_into().unwrap()), 42);
-        let ifd_off = u32::from_le_bytes(tiff[4..8].try_into().unwrap()) as usize;
-        let n_tags = u16::from_le_bytes(tiff[ifd_off..ifd_off + 2].try_into().unwrap());
+        assert_eq!(u16::from_le_bytes(tiff[2..4].try_into().expect("tiff magic bytes")), 42);
+        let ifd_off = u32::from_le_bytes(tiff[4..8].try_into().expect("ifd offset bytes")) as usize;
+        let n_tags = u16::from_le_bytes(tiff[ifd_off..ifd_off + 2].try_into().expect("n_tags bytes"));
         assert_eq!(n_tags, 10);
         let tag_val = |id: u16| -> Option<u32> {
             for i in 0..n_tags as usize {
                 let base = ifd_off + 2 + i * 12;
-                let tid = u16::from_le_bytes(tiff[base..base + 2].try_into().unwrap());
+                let tid = u16::from_le_bytes(tiff[base..base + 2].try_into().expect("tag id bytes"));
                 if tid == id {
-                    return Some(u32::from_le_bytes(tiff[base + 8..base + 12].try_into().unwrap()));
+                    return Some(u32::from_le_bytes(tiff[base + 8..base + 12].try_into().expect("tag value bytes")));
                 }
             }
             None
         };
         assert_eq!(tag_val(256), Some(tw));
         assert_eq!(tag_val(257), Some(th));
-        let strip_off = tag_val(273).unwrap() as usize;
-        let strip_bytes = tag_val(279).unwrap() as usize;
+        let strip_off = tag_val(273).expect("strip offset tag") as usize;
+        let strip_bytes = tag_val(279).expect("strip byte count tag") as usize;
         assert_eq!(strip_bytes, rgba8.len());
         assert_eq!(&tiff[strip_off..strip_off + strip_bytes], &rgba8[..], "TIFF strip must contain the pixels verbatim");
-        let bps_off = tag_val(258).unwrap() as usize;
+        let bps_off = tag_val(258).expect("bits per sample tag") as usize;
         for c in 0..4 {
-            assert_eq!(u16::from_le_bytes(tiff[bps_off + c * 2..bps_off + c * 2 + 2].try_into().unwrap()), 8);
+            assert_eq!(u16::from_le_bytes(tiff[bps_off + c * 2..bps_off + c * 2 + 2].try_into().expect("bps bytes")), 8);
         }
         let rgba16b: Vec<u8> = (0..(tw * th * 4 * 2) as usize).map(|i| (i % 251) as u8).collect();
         assert!(encode_tiff_rgba(tw, th, &rgba16b, 16).is_ok());

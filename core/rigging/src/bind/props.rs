@@ -58,10 +58,15 @@ pub fn build_rope_3d(
     }
 
     let mut rig = bind_rigid_assembly(name, &parts, Some("anchor_a"), 900.0)?;
-    let a_id = rig.link_id("anchor_a").unwrap();
+    let a_id = rig
+        .link_id("anchor_a")
+        .ok_or_else(|| "missing link 'anchor_a'".to_string())?;
     let mut prev = a_id;
     for i in 0..segs {
-        let cur = rig.link_id(&format!("seg_{i}")).unwrap();
+        let seg_name = format!("seg_{i}");
+        let cur = rig
+            .link_id(&seg_name)
+            .ok_or_else(|| format!("missing link '{seg_name}'"))?;
         let joint_w = from + dir * ((i as f64) * seg_len);
         rig.add_joint_world(
             format!("j_rope_{i}"),
@@ -78,9 +83,14 @@ pub fn build_rope_3d(
         prev = cur;
     }
     if pin_end {
-        let b_id = rig.link_id("anchor_b").unwrap();
+        let b_id = rig
+            .link_id("anchor_b")
+            .ok_or_else(|| "missing link 'anchor_b'".to_string())?;
         rig.links[b_id.0].is_static = true;
-        let last_seg = rig.link_id(&format!("seg_{}", segs - 1)).unwrap();
+        let last_name = format!("seg_{}", segs - 1);
+        let last_seg = rig
+            .link_id(&last_name)
+            .ok_or_else(|| format!("missing link '{last_name}'"))?;
         rig.equalities.push(EqualityConstraint::Connect {
             name: "pin_end".into(),
             link_a: last_seg,
@@ -109,8 +119,12 @@ pub fn build_chest_prop_3d(name: impl Into<String>) -> Result<RigGraph, String> 
         },
     ];
     let mut rig = bind_rigid_assembly(name, &parts, Some("chest_base"), 650.0)?;
-    let base = rig.link_id("chest_base").unwrap();
-    let lid = rig.link_id("chest_lid").unwrap();
+    let base = rig
+        .link_id("chest_base")
+        .ok_or_else(|| "missing link 'chest_base'".to_string())?;
+    let lid = rig
+        .link_id("chest_lid")
+        .ok_or_else(|| "missing link 'chest_lid'".to_string())?;
     rig.add_joint_world(
         "j_lid",
         base,
@@ -149,8 +163,12 @@ pub fn build_door_prop_3d(name: impl Into<String>) -> Result<RigGraph, String> {
         },
     ];
     let mut rig = bind_rigid_assembly(name, &parts, Some("door_frame"), 550.0)?;
-    let frame = rig.link_id("door_frame").unwrap();
-    let panel = rig.link_id("door_panel").unwrap();
+    let frame = rig
+        .link_id("door_frame")
+        .ok_or_else(|| "missing link 'door_frame'".to_string())?;
+    let panel = rig
+        .link_id("door_panel")
+        .ok_or_else(|| "missing link 'door_panel'".to_string())?;
     rig.add_joint_world(
         "j_hinge",
         frame,
@@ -397,8 +415,12 @@ pub fn build_quadruped_rig_3d(name: impl Into<String>) -> Result<RigGraph, Strin
         ("j_knee_BR", "thigh_BR", "shin_BR", Vec3::new(-0.30, -0.14, 0.32)),
     ];
     for &(jn, pn, cn, anchor) in pairs {
-        let pid = rig.link_id(pn).unwrap();
-        let cid = rig.link_id(cn).unwrap();
+        let pid = rig
+            .link_id(pn)
+            .ok_or_else(|| format!("missing link '{pn}'"))?;
+        let cid = rig
+            .link_id(cn)
+            .ok_or_else(|| format!("missing link '{cn}'"))?;
         rig.add_joint_world(
             jn,
             pid,

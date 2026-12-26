@@ -224,7 +224,9 @@ pub fn solve_itasc_on_skeleton(
             }
             let dq_quat = Quat::from_scaled_axis(step);
             let brf = skel.blender_rest_frame;
-            let bone_mut = skel.bones.get_mut(bone_id).unwrap();
+            let Some(bone_mut) = skel.bones.get_mut(bone_id) else {
+                continue;
+            };
             let dq_local = if brf {
                 let rq = bone_mut.rest_orientation();
                 (rq.inverse() * dq_quat * rq).normalize()

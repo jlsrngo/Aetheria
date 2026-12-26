@@ -387,9 +387,9 @@ fn validate_geometry_intent(intent: &GeometryIntent, ctx: &str) -> Result<(), St
             }
             Ok(())
         }
-        GeometryIntent::AnimeStroke { points, .. } => {
+        GeometryIntent::StrokeFx { points, .. } => {
             if points.len() < 2 {
-                return Err(format!("[CHECK] {ctx}: animeStroke requires >= 2 points"));
+                return Err(format!("[CHECK] {ctx}: strokeFx requires >= 2 points"));
             }
             for (i, pt) in points.iter().enumerate() {
                 for c in pt.pos {
@@ -839,7 +839,7 @@ pub fn emit_geometry_expr(intent: &GeometryIntent) -> String {
         GeometryIntent::ConformalPatch { .. } => "# direct:geometry::core::surfaces::make_conformal_spherical_patch".to_string(),
         GeometryIntent::TaperedCapsule { .. } => "# direct:geometry::core::surfaces::make_tapered_capsule".to_string(),
         GeometryIntent::OpenSheet { .. } => "# direct:geometry::core::surfaces::make_open_sheet".to_string(),
-        GeometryIntent::AnimeStroke { .. } => "# direct:geometry::stroke_fx::stroke_to_polymesh".to_string(),
+        GeometryIntent::StrokeFx { .. } => "# direct:geometry::stroke_fx::stroke_to_polymesh".to_string(),
         GeometryIntent::SlashArc { .. } => "# direct:geometry::stroke_fx::generate_slash_arc_mesh".to_string(),
     }
 }
@@ -959,13 +959,13 @@ pub fn materialize_direct_geometry_intent(
             };
             Ok(Some(out))
         }
-        GeometryIntent::AnimeStroke {
+        GeometryIntent::StrokeFx {
             points,
             radial_sides,
             color,
             emissive,
         } => {
-            let spec = geometry::stroke_fx::AnimeStrokeSpec {
+            let spec = geometry::stroke_fx::StrokeSpec {
                 points: points.clone(),
                 radial_sides: radial_sides.unwrap_or(4),
                 color: color.unwrap_or([1.0, 0.96, 0.85, 1.0]),

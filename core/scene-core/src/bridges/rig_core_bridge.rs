@@ -599,7 +599,9 @@ pub fn export_arbitrary_rig_glb_with_materials_and_animation(
                 let mut tmax = [f32::NEG_INFINITY; 3];
                 let morphed_normals: Vec<[f32; 3]> = match &morph {
                     Some((targets, _)) => {
-                        let target = targets.iter().find(|t| &t.name == tname).unwrap();
+                        let Some(target) = targets.iter().find(|t| &t.name == tname) else {
+                            continue;
+                        };
                         let morphed_pos: Vec<[f32; 3]> = pos_yup
                             .iter()
                             .zip(&target.positions)
@@ -620,7 +622,9 @@ pub fn export_arbitrary_rig_glb_with_materials_and_animation(
                     let vi = corner_src_verts[ci];
                     let delta_yup: [f32; 3] = match &morph {
                         Some((targets, _)) => {
-                            let target = targets.iter().find(|t| &t.name == tname).unwrap();
+                            let Some(target) = targets.iter().find(|t| &t.name == tname) else {
+                                continue;
+                            };
                             let d = target.positions.get(vi).copied().unwrap_or([0.0; 3]);
                             let dy = z_up_to_y_up(geometry::core::math::Vec3::new(
                                 d[0] as f64,

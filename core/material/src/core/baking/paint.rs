@@ -1602,7 +1602,7 @@ mod tests {
         udim.stamp_uv([1.5, 0.5], &stamp);
         udim.stamp_uv([0.5, 0.5], &stamp);
         assert!(udim.tile(1002).is_some() && udim.tile(1001).is_some());
-        let t1002 = udim.tile(1002).unwrap();
+        let t1002 = udim.tile(1002).expect("udim tile 1002 exists");
         let mid = t1002.albedo_linear[16 * 32 + 16];
         assert!(mid[0] > 0.8, "UDIM tile 1002 center must be painted red: {mid:?}");
     }
@@ -1613,9 +1613,9 @@ mod tests {
         use geometry::core::math::Vec3 as GVec3;
         use geometry::core::primitives::make_box;
         let mut mesh = make_box(2.0, 2.0, 2.0, 1);
-        geometry::core::uv::unwrap_lscm(&mut mesh, 66.0, 0.001).unwrap();
+        geometry::core::uv::unwrap_lscm(&mut mesh, 66.0, 0.001).expect("unwrap box uv");
         let bvh = MeshBvh::build(&mesh);
-        let gbuf = geometry::core::uv_gbuffer::UvGBuffer::build(&mesh, None, 64, 64).unwrap();
+        let gbuf = geometry::core::uv_gbuffer::UvGBuffer::build(&mesh, None, 64, 64).expect("build uv gbuffer");
         let mut canvas = PaintCanvas::blank(64, 64, [1.0, 1.0, 1.0], 0.5);
         let image = vec![[1.0f32, 0.0, 0.0]; 16];
         let tf = ProjectImageTransform {

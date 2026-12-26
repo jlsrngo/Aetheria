@@ -457,7 +457,7 @@ fn decode_spz_v23_sections(raw: &[u8], version: u32) -> Result<SpzGaussians, Str
                 if idx == largest {
                     *c = 0.0;
                 } else {
-                    *c = *kept_iter.next().unwrap();
+                    *c = kept_iter.next().copied().unwrap_or(0.0);
                     sum_sq += *c * *c;
                 }
             }
@@ -706,7 +706,7 @@ fn is_custom_vdb_container(bytes: &[u8]) -> bool {
     if bytes.len() < 52 || &bytes[0..8] != b" VDB\0\0\0\0" {
         return false;
     }
-    let brick_count = u32::from_le_bytes(bytes[48..52].try_into().unwrap()) as usize;
+    let brick_count = u32::from_le_bytes([bytes[48], bytes[49], bytes[50], bytes[51]]) as usize;
     let brick_stride = 12 + SparseVolumeGrid::BRICK_CELLS * 4;
     brick_count
         .checked_mul(brick_stride)
@@ -724,16 +724,19 @@ fn parse_vdb_custom(bytes: &[u8]) -> Result<SparseVolumeGrid, String> {
         );
     }
     let read_f64 = |off: usize| -> f64 {
-        f64::from_le_bytes(bytes[off..off + 8].try_into().unwrap())
+        f64::from_le_bytes([
+            bytes[off], bytes[off + 1], bytes[off + 2], bytes[off + 3],
+            bytes[off + 4], bytes[off + 5], bytes[off + 6], bytes[off + 7],
+        ])
     };
     let read_f32 = |off: usize| -> f32 {
-        f32::from_le_bytes(bytes[off..off + 4].try_into().unwrap())
+        f32::from_le_bytes([bytes[off], bytes[off + 1], bytes[off + 2], bytes[off + 3]])
     };
     let read_i32 = |off: usize| -> i32 {
-        i32::from_le_bytes(bytes[off..off + 4].try_into().unwrap())
+        i32::from_le_bytes([bytes[off], bytes[off + 1], bytes[off + 2], bytes[off + 3]])
     };
     let read_u32 = |off: usize| -> u32 {
-        u32::from_le_bytes(bytes[off..off + 4].try_into().unwrap())
+        u32::from_le_bytes([bytes[off], bytes[off + 1], bytes[off + 2], bytes[off + 3]])
     };
     let origin = Vec3::new(read_f64(12), read_f64(20), read_f64(28));
     let voxel_size = read_f64(36);

@@ -48,13 +48,13 @@ pub fn resolve_isolated_path(workspace_dir: &str, raw_file: &str) -> Result<Path
                 if contains_path(base, &film_root) {
                     film_root.join(trimmed_norm)
                 } else {
-                    base.join(clean_raw)
+                    base.join(trimmed_norm)
                 }
             } else {
-                base.join(clean_raw)
+                base.join(trimmed_norm)
             }
         } else {
-            base.join(clean_raw)
+            base.join(trimmed_norm)
         }
     };
     if !contains_path(base, &resolved) {
@@ -119,31 +119,23 @@ mod tests {
 
     #[test]
     fn test_resolve_isolated_path_deduplicates_workspace_prefix() {
+        #[cfg(windows)]
         let ws = "E:\\JS\\ArunakiNexus\\workspace";
+        #[cfg(not(windows))]
+        let ws = "/tmp/aetheria_test/workspace";
+        let expected = PathBuf::from(ws).join("src").join("Root.tsx");
 
         let p1 = resolve_isolated_path(ws, "workspace/src/Root.tsx").unwrap();
-        assert_eq!(
-            p1,
-            PathBuf::from("E:\\JS\\ArunakiNexus\\workspace\\src\\Root.tsx")
-        );
+        assert_eq!(p1, expected);
 
         let p2 = resolve_isolated_path(ws, "workspace\\src\\Root.tsx").unwrap();
-        assert_eq!(
-            p2,
-            PathBuf::from("E:\\JS\\ArunakiNexus\\workspace\\src\\Root.tsx")
-        );
+        assert_eq!(p2, expected);
 
         let p3 = resolve_isolated_path(ws, "src/Root.tsx").unwrap();
-        assert_eq!(
-            p3,
-            PathBuf::from("E:\\JS\\ArunakiNexus\\workspace\\src\\Root.tsx")
-        );
+        assert_eq!(p3, expected);
 
         let p4 = resolve_isolated_path(ws, "./workspace/src/Root.tsx").unwrap();
-        assert_eq!(
-            p4,
-            PathBuf::from("E:\\JS\\ArunakiNexus\\workspace\\src\\Root.tsx")
-        );
+        assert_eq!(p4, expected);
     }
 
     #[test]

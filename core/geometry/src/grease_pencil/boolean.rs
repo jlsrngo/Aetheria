@@ -241,8 +241,12 @@ pub fn gp_boolean_loops(
             }
             v.push(*p);
         }
-        if v.len() > 1 && (v[0] - *v.last().unwrap()).len_sq() < 1e-18 {
-            v.pop();
+        if v.len() > 1 {
+            if let Some(&last) = v.last() {
+                if (v[0] - last).len_sq() < 1e-18 {
+                    v.pop();
+                }
+            }
         }
         v
     };

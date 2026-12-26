@@ -7,11 +7,22 @@ use std::sync::OnceLock;
 static GPU_TELEMETRY_CACHE: OnceLock<GpuTelemetry> = OnceLock::new();
 
 pub fn detect_gpu_telemetry_once() -> GpuTelemetry {
-    let mut encoder = "libx264".to_string();
-    let mut vendor = "CPU".to_string();
-    let mut name = "Software Encoder (libx264)".to_string();
-    let mut hw = false;
-    let mut codecs = vec!["libx264".to_string(), "aac".to_string()];
+    #[cfg(target_os = "windows")]
+    let (mut encoder, mut vendor, mut name, mut hw, mut codecs) = (
+        "libx264".to_string(),
+        "CPU".to_string(),
+        "Software Encoder (libx264)".to_string(),
+        false,
+        vec!["libx264".to_string(), "aac".to_string()],
+    );
+    #[cfg(not(target_os = "windows"))]
+    let (encoder, vendor, name, hw, codecs) = (
+        "libx264".to_string(),
+        "CPU".to_string(),
+        "Software Encoder (libx264)".to_string(),
+        false,
+        vec!["libx264".to_string(), "aac".to_string()],
+    );
     let vram = 8192;
 
     #[cfg(target_os = "windows")]

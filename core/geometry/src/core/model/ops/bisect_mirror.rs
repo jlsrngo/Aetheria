@@ -219,13 +219,13 @@ pub fn bisect_plane_ex(
             nf.face_set = f.face_set;
             nf.tags = f.tags.clone();
             if dedup.iter().all(|p| p.uv.is_some()) {
-                nf.uvs = dedup.iter().map(|p| p.uv.unwrap()).collect();
+                nf.uvs = dedup.iter().filter_map(|p| p.uv).collect();
             }
             if dedup.iter().all(|p| p.col.is_some()) {
-                nf.colors = dedup.iter().map(|p| p.col.unwrap()).collect();
+                nf.colors = dedup.iter().filter_map(|p| p.col).collect();
             }
             if dedup.iter().all(|p| p.cn.is_some()) {
-                nf.corner_normals = dedup.iter().map(|p| p.cn.unwrap()).collect();
+                nf.corner_normals = dedup.iter().filter_map(|p| p.cn).collect();
             }
             split_faces.push(nf);
             if mesh.sharp_faces.contains(&fi) {

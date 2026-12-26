@@ -402,13 +402,19 @@ fn read_obj_bytes_inner(
             if face_verts.last().copied() != Some(mapped) {
                 face_verts.push(mapped);
                 if has_uvs {
-                    face_uvs.push(raw_uvs[vt.unwrap()]);
+                    if let Some(ti) = vt {
+                        face_uvs.push(raw_uvs[ti]);
+                    }
                 }
                 if has_cols {
-                    face_cols.push(raw_vcols[vi].unwrap());
+                    if let Some(c) = raw_vcols[vi] {
+                        face_cols.push(c);
+                    }
                 }
                 if has_ns {
-                    face_cns.push(raw_normals[vn.unwrap()]);
+                    if let Some(ni) = vn {
+                        face_cns.push(raw_normals[ni]);
+                    }
                 }
             }
         }

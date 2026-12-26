@@ -14,7 +14,7 @@ pub struct StrokePoint {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct AnimeStrokeSpec {
+pub struct StrokeSpec {
     pub points: Vec<StrokePoint>,
     #[serde(default = "default_stroke_sides")]
     pub radial_sides: usize,
@@ -34,14 +34,14 @@ fn default_stroke_emissive() -> [f32; 3] {
     [0.45, 0.42, 0.35]
 }
 
-pub fn stroke_to_polymesh(spec: &AnimeStrokeSpec, op_id: u32) -> Result<PolyMesh, String> {
+pub fn stroke_to_polymesh(spec: &StrokeSpec, op_id: u32) -> Result<PolyMesh, String> {
     if spec.points.len() < 2 {
         return Err("stroke_fx requires at least 2 stroke points".to_string());
     }
     let sides = spec.radial_sides.clamp(3, 16);
     let mut mesh = PolyMesh::new();
     mesh.materials.push(Material {
-        name: "anime_stroke_fx".to_string(),
+        name: "stroke_fx".to_string(),
         color: spec.color,
         metallic: 0.0,
         roughness: 0.25,
@@ -153,7 +153,7 @@ pub fn generate_slash_arc_mesh(
         });
     }
     stroke_to_polymesh(
-        &AnimeStrokeSpec {
+        &StrokeSpec {
             points,
             radial_sides: 4,
             color,

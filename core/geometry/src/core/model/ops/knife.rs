@@ -397,10 +397,12 @@ pub fn knife_cut(
                     None => continue,
                 }
             }
-            if !seq.last().map(|v| ring.contains(v)).unwrap_or(false) {
-                match nearest_ring_vertex(*seq.last().unwrap(), &seq) {
-                    Some(v) => seq.push(v),
-                    None => continue,
+            if let Some(&last_v) = seq.last() {
+                if !ring.contains(&last_v) {
+                    match nearest_ring_vertex(last_v, &seq) {
+                        Some(v) => seq.push(v),
+                        None => continue,
+                    }
                 }
             }
             boundary.clear();
@@ -420,8 +422,11 @@ pub fn knife_cut(
         } else if !ascending {
             continue;
         }
-        let first_pos = boundary.first().unwrap().0.min(boundary.last().unwrap().0);
-        let last_pos = boundary.first().unwrap().0.max(boundary.last().unwrap().0);
+        let (Some(bf), Some(bl)) = (boundary.first(), boundary.last()) else {
+            continue;
+        };
+        let first_pos = bf.0.min(bl.0);
+        let last_pos = bf.0.max(bl.0);
         let m = ring.len();
         let arc_between = |from: usize, to: usize, ring: &[usize]| -> Vec<usize> {
             let mut outv = Vec::new();

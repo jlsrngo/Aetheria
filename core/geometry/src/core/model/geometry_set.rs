@@ -384,11 +384,11 @@ impl GeometrySet {
     }
 
     pub fn set_mesh_attribute(&mut self, attribute: NamedAttribute) -> Result<(), String> {
-        if self.mesh.is_none() {
-            return Err("[CHECK] Geometry set has no mesh component".into());
-        }
+        let mesh = self
+            .mesh
+            .clone()
+            .ok_or_else(|| "[CHECK] Geometry set has no mesh component".to_string())?;
         self.validate_for_component(&attribute, "mesh")?;
-        let mesh = self.mesh.clone().unwrap();
         self.mesh_attributes.set(&mesh, self.instances.len(), attribute)
     }
 

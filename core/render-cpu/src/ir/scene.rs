@@ -1511,39 +1511,39 @@ mod volume_tests {
         let (_r, _u, f) = cam.basis();
 
         cam.projection = CameraProjection::Panoramic(PanoramaKind::Equirectangular);
-        let centre = cam.panorama_direction(Vec2::new(0.0, 0.0)).unwrap();
+        let centre = cam.panorama_direction(Vec2::new(0.0, 0.0)).expect("equirectangular centre");
         assert!(centre.dot(f) > 0.999, "centre={centre:?} f={f:?}");
-        let rim = cam.panorama_direction(Vec2::new(0.5, 0.0)).unwrap();
+        let rim = cam.panorama_direction(Vec2::new(0.5, 0.0)).expect("equirectangular rim");
         assert!(rim.dot(f).abs() < 1e-4 && rim.len() > 0.999, "rim={rim:?}");
         let back = cam.project_point(Vec3::new(0.0, -10.0, 0.0), 1.0).expect("back point projects");
         assert!(back.2 > 9.9 && back.0 > 0.99, "back={back:?}");
 
         cam.projection = CameraProjection::Panoramic(PanoramaKind::FisheyeEquidistant);
         cam.panorama_fov_deg = 180.0;
-        let edge = cam.panorama_direction(Vec2::new(1.0, 0.0)).unwrap();
+        let edge = cam.panorama_direction(Vec2::new(1.0, 0.0)).expect("equidistant edge");
         assert!(edge.dot(f).abs() < 1e-4, "equidistant rim dot f={}", edge.dot(f));
         cam.projection = CameraProjection::Panoramic(PanoramaKind::FisheyeEquisolid);
-        let edge2 = cam.panorama_direction(Vec2::new(1.0, 0.0)).unwrap();
+        let edge2 = cam.panorama_direction(Vec2::new(1.0, 0.0)).expect("equisolid edge");
         assert!(edge2.dot(f).abs() < 1e-3, "equisolid rim dot f={}", edge2.dot(f));
         cam.projection = CameraProjection::Panoramic(PanoramaKind::FisheyePolynomial);
-        let mid_poly = cam.panorama_direction(Vec2::new(0.5, 0.0)).unwrap();
+        let mid_poly = cam.panorama_direction(Vec2::new(0.5, 0.0)).expect("polynomial mid");
         cam.projection = CameraProjection::Panoramic(PanoramaKind::FisheyeEquidistant);
-        let mid_eq = cam.panorama_direction(Vec2::new(0.5, 0.0)).unwrap();
+        let mid_eq = cam.panorama_direction(Vec2::new(0.5, 0.0)).expect("equidistant mid");
         assert!(mid_poly.dot(mid_eq) > 0.9999);
         cam.projection = CameraProjection::Panoramic(PanoramaKind::Mirrorball);
-        let mb = cam.panorama_direction(Vec2::new(1.0, 0.0)).unwrap();
+        let mb = cam.panorama_direction(Vec2::new(1.0, 0.0)).expect("mirrorball rim");
         assert!(mb.dot(f).abs() < 1e-3, "mirrorball rim={mb:?}");
         cam.projection = CameraProjection::Panoramic(PanoramaKind::EquiangularCubemapFace);
-        let cc = cam.panorama_direction(Vec2::new(1.0, 1.0)).unwrap();
+        let cc = cam.panorama_direction(Vec2::new(1.0, 1.0)).expect("cubemap corner");
         assert!(cc.dot(f) > 0.3 && cc.dot(f) < 0.6, "cubemap corner dot f={}", cc.dot(f));
 
         cam.projection = CameraProjection::Panoramic(PanoramaKind::FisheyeEquidistant);
-        let orig = cam.panorama_direction(Vec2::new(0.3, -0.4)).unwrap();
+        let orig = cam.panorama_direction(Vec2::new(0.3, -0.4)).expect("equidistant orig");
         let p = cam.pos + orig * 7.0;
-        let (u, v, _d) = cam.project_point(p, 1.0).unwrap();
+        let (u, v, _d) = cam.project_point(p, 1.0).expect("project point");
         let back_dir = cam
             .panorama_direction(Vec2::new(2.0 * u - 1.0, 1.0 - 2.0 * v))
-            .unwrap();
+            .expect("roundtrip direction");
         assert!(back_dir.dot(orig) > 0.9999, "roundtrip dot={}", back_dir.dot(orig));
 
         cam.projection = CameraProjection::Perspective;

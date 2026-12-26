@@ -223,7 +223,7 @@ mod tests {
 
     #[test]
     fn expressions_read_hit_inputs_and_drive_multiple_properties() {
-        let ops = compile("t=x(uv)+0.25*2; base=mix(base,rgb(1,0,0),t); metallic=1-t; emission=base*2; rough=-(-2e-1); coat=abs(z(normal)); ior=1.5; dispersion=2*noise(pos)").unwrap();
+        let ops = compile("t=x(uv)+0.25*2; base=mix(base,rgb(1,0,0),t); metallic=1-t; emission=base*2; rough=-(-2e-1); coat=abs(z(normal)); ior=1.5; dispersion=2*noise(pos)").expect("compile shader");
         let mut surface = ShaderSurface {
             trans_color: Vec3::ONE,
             base: Vec3::Z,

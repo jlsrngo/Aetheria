@@ -13,7 +13,7 @@ Local-first Windows desktop AI 3D animation production studio built with **GPUI 
 
 ## Architecture & Core Modules
 
-- **`core/geometry/`** — Polyhedral geometry kernel, non-destructive `modifiers/`, anime `stroke_fx/`, Forma-Pipe `lang/`, and 3D print DFM `print/`.
+- **`core/geometry/`** — Polyhedral geometry kernel, non-destructive `modifiers/`, 2D-in-3D `stroke_fx/`, Forma-Pipe `lang/`, and 3D print DFM `print/`.
 - **`core/conditioning/`, `core/rigging/`, `core/motion/`, `core/material/`, `core/render-cpu/`** — Pure-CPU domain kernels (mesh repair/remesh/UVs, Rig+Bind/Solve/Lint+ShapeKeys, JoltPhysics+XPBD motion, Material IR+3D baker, SAH BVH4+OpenPBR CPU oracle).
 - **`core/render-gpu/`** — Pure zero-dependency `wgpu` GPU leaf renderer (7 Rust modules + 7 WGSL shaders).
 - **`core/scene-core/`** — Authoritative 3D runtime (`UnifiedScene`, `SceneDepsgraph`, `DatablockStore`, `construction/`, `compositor/`, `sequencer/`, `video_export.rs`).

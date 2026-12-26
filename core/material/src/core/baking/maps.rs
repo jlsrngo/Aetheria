@@ -1125,16 +1125,16 @@ mod batch2_material_tests {
         use geometry::core::primitives::{make_box, make_sphere};
         use geometry::core::uv::unwrap_lscm;
         let mut low = make_sphere(0.5, 16, 12, 1);
-        unwrap_lscm(&mut low, 66.0, 0.001).unwrap();
+        unwrap_lscm(&mut low, 66.0, 0.001).expect("unwrap low sphere uv");
         let mut high = make_sphere(0.56, 20, 14, 1);
-        unwrap_lscm(&mut high, 66.0, 0.001).unwrap();
+        unwrap_lscm(&mut high, 66.0, 0.001).expect("unwrap high sphere uv");
 
         let mut settings = MeshMapSettings {
             resolution: 64,
             enabled: vec![MeshMapKind::Displacement, MeshMapKind::VectorDisplacement, MeshMapKind::Normal],
             ..Default::default()
         };
-        let maps = bake_mesh_maps(&low, Some(&high), &settings).unwrap();
+        let maps = bake_mesh_maps(&low, Some(&high), &settings).expect("bake mesh maps");
         let disp = maps.displacement.clone().expect("displacement baked");
         assert_eq!(disp.pixels.len(), 64 * 64);
         let covered_vals: Vec<u8> = maps
@@ -1152,33 +1152,33 @@ mod batch2_material_tests {
 
         settings.enabled = vec![MeshMapKind::Normal];
         settings.normal_space = NormalSpace::Tangent;
-        let tangent_maps = bake_mesh_maps(&low, None, &settings).unwrap();
+        let tangent_maps = bake_mesh_maps(&low, None, &settings).expect("bake tangent normal");
         settings.normal_space = NormalSpace::World;
-        let world_maps = bake_mesh_maps(&low, None, &settings).unwrap();
-        let t_norm = tangent_maps.normal.unwrap();
-        let w_norm = world_maps.normal.unwrap();
+        let world_maps = bake_mesh_maps(&low, None, &settings).expect("bake world normal");
+        let t_norm = tangent_maps.normal.expect("tangent normal baked");
+        let w_norm = world_maps.normal.expect("world normal baked");
         assert_ne!(t_norm.pixels, w_norm.pixels, "world vs tangent normal spaces must differ");
 
         settings.samples = 2;
         settings.resolution = 32;
-        let ss = bake_mesh_maps(&low, None, &settings).unwrap();
+        let ss = bake_mesh_maps(&low, None, &settings).expect("bake supersampled normal");
         assert_eq!(ss.width, 32);
-        assert_eq!(ss.normal.unwrap().pixels.len(), 32 * 32 * 4);
+        assert_eq!(ss.normal.expect("supersampled normal baked").pixels.len(), 32 * 32 * 4);
         settings.samples = 1;
         settings.resolution = 64;
 
-        let caged = bake_mesh_maps_with_cage(&low, None, Some(&high), &settings).unwrap();
+        let caged = bake_mesh_maps_with_cage(&low, None, Some(&high), &settings).expect("bake caged normal");
         assert!(caged.normal.is_some());
 
         let mut udim_low = make_box(2.0, 2.0, 2.0, 1);
-        unwrap_lscm(&mut udim_low, 66.0, 0.001).unwrap();
+        unwrap_lscm(&mut udim_low, 66.0, 0.001).expect("unwrap udim box uv");
         let half = udim_low.faces.len() / 2;
         for f in udim_low.faces.iter_mut().take(half) {
             for uv in f.uvs.iter_mut() {
                 uv[0] += 1.0;
             }
         }
-        let batch = bake_mesh_maps_udim(&udim_low, None, &settings, &[1001, 1002]).unwrap();
+        let batch = bake_mesh_maps_udim(&udim_low, None, &settings, &[1001, 1002]).expect("bake udim batch");
         assert_eq!(batch.len(), 2);
         let c1 = batch[&1001].covered.iter().filter(|&&c| c).count();
         let c2 = batch[&1002].covered.iter().filter(|&&c| c).count();

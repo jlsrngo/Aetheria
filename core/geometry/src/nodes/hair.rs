@@ -484,7 +484,7 @@ pub fn closest_point_on_mesh(mesh: &PolyMesh, p: Vec3) -> Result<(Vec3, usize), 
             );
             let q = closest_on_triangle(p, a, b, c);
             let d = (p - q).len_sq();
-            if best.is_none() || d < best.unwrap().0 {
+            if best.is_none_or(|b| d < b.0) {
                 best = Some((d, q, fi));
             }
         }
@@ -640,8 +640,8 @@ pub fn brush_density(
     } else if inside.len() > target {
         let mut sorted = inside.clone();
         sorted.sort_by(|&a, &b| {
-            let da = (set.strands[a].root().unwrap() - center).len();
-            let db = (set.strands[b].root().unwrap() - center).len();
+            let da = (set.strands[a].root().unwrap_or(center) - center).len();
+            let db = (set.strands[b].root().unwrap_or(center) - center).len();
             db.total_cmp(&da)
         });
         let mut remove: std::collections::HashSet<usize> =

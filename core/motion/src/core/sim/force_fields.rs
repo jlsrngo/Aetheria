@@ -223,7 +223,7 @@ fn shape_geom(spec: &ForceFieldSpec, point: &EffectedPoint) -> Geom {
                     .partial_cmp(&b.distance_squared(point.position))
                     .unwrap_or(std::cmp::Ordering::Equal)
             })
-            .unwrap(),
+            .unwrap_or(&spec.position),
         FieldShape::Surface => {
             let rel = point.position - spec.position;
             point.position - nor * rel.dot(nor)

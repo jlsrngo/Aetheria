@@ -162,9 +162,10 @@ pub fn solve_rig2d_ik_chain(
         for &b in bones {
             pts.push(poses[b.0].pos);
         }
-        let last = *bones.last().unwrap();
-        let last_len = bone_length_for(rig, last, poses, None);
-        pts.push(poses[last.0].transform_point(Vec2::new(last_len, 0.0)));
+        if let Some(&last) = bones.last() {
+            let last_len = bone_length_for(rig, last, poses, None);
+            pts.push(poses[last.0].transform_point(Vec2::new(last_len, 0.0)));
+        }
 
         let res = solve_fabrik_2d(&pts, constraint.target_world, &Fabrik2DConfig::default());
         for (i, &b) in bones.iter().enumerate() {

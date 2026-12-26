@@ -265,7 +265,7 @@ impl UnifiedScene {
     pub fn add_stroke_fx_part(
         &mut self,
         entity_id: &str,
-        spec: &geometry::stroke_fx::AnimeStrokeSpec,
+        spec: &geometry::stroke_fx::StrokeSpec,
     ) -> Result<(), String> {
         let op_id = (self.entities.len() as u32 + 1).saturating_mul(32);
         let mesh = geometry::stroke_fx::stroke_to_polymesh(spec, op_id)?;

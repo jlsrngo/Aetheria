@@ -244,7 +244,9 @@ fn fill_planar_boundary_loops(out: &mut PolyMesh, op_id: u32) {
             used[si] = true;
             let mut closed = boundary[si].1 == start;
             while !closed {
-                let head = *lp.last().unwrap();
+                let Some(&head) = lp.last() else {
+                    break;
+                };
                 let prev = lp[lp.len() - 2];
                 let din = out.verts[head] - out.verts[prev];
                 let mut best: Option<(usize, f64, usize)> = None;

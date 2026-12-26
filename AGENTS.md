@@ -26,6 +26,10 @@ General rules for AI agents (and humans) working in this repository (**Windows-f
    - **Avoid cold `git worktree` rebuilds** purely for investigation; inspect commit history (`git show`/`git log`) first.
    - Run `npm run test:fast` (or `-- --allow-dirty`) **1× at the end** on a frozen tree.
 4. **Parallel multi-agent collaboration (mandatory isolation):** When 2+ agents run concurrently, each agent must use a separate `git worktree` + branch with *disjoint* file ownership (no overlap, `Cargo.toml` frozen), separate or non-conflicting Cargo cache (`target/.cargo-lock`), and non-overlapping live E2E port turns (`4196`/`5173`) — merge to `main` then run `npm run test:fast` 1× at the end.
+5. **Pinned toolchain & cross-platform build/oracle (Windows-first + Linux CI):**
+   - Rust is pinned to **`1.100.0`** in [`rust-toolchain.toml`](rust-toolchain.toml) (`components = ["clippy", "rustfmt"]`) and `rust-version = "1.100"` in [`Cargo.toml`](Cargo.toml). CI uses `dtolnay/rust-toolchain@master` so it always reads `rust-toolchain.toml`.
+   - Windows & Linux preflight: `cargo check --workspace --tests` (Linux requires GPUI/Vulkan dev libs plus `mesa-vulkan-drivers libvulkan1` for `lvp_icd.json`).
+   - Cross-platform Blender 5.3.1 (`6dba84d904e6`) provisioning & oracle runner: `node scripts/ensure-blender-bin.mjs --install` and `node scripts/run-oracle.mjs <audio|geometry|grease_pencil|physics|rigging|rendering|shading|all>`.
 
 ---
 
@@ -50,7 +54,7 @@ General rules for AI agents (and humans) working in this repository (**Windows-f
 * **Material (MANDATORY):** [`docs/MATERIAL.md`](docs/MATERIAL.md)
   - `core/material` + `grammar/aetheria_material.gbnf` form the Material & Texture Synthesis Kernel (Material IR DAG, 3D geometry-aware baker using `geometry::core::surface_signals`, object-noun-free JSON presets, and transactional selectors).
 * **Render (MANDATORY):** [`docs/RENDER.md`](docs/RENDER.md)
-  - `core/render-gpu` is the sole pure-leaf GPU renderer (`wgpu` + WGSL, zero internal domain-kernel dependencies; priority #1 **Smooth Anime Film akin to Genshin**, followed by Stylized 3D & Semi-Realistic) — forbidden to add a second renderer or compute physics/geometry/rigging inside the renderer.
+  - `core/render-gpu` is the sole pure-leaf GPU renderer (`wgpu` + WGSL, zero internal domain-kernel dependencies) — forbidden to add a second renderer or compute physics/geometry/rigging inside the renderer.
 * **Studio, Agent Runtime & Audio/Export (MANDATORY):** [`docs/STUDIO.md`](docs/STUDIO.md)
   - Studio (`ui/` + `core/studio-host/src/studio/`) is the authoring/production environment; `core/audio/` owns TTS/SFX audio; `core/scene-core/src/video_export.rs` owns native FFmpeg MP4/AAC export; `core/llm-runtime/src/{session,tool,mcp}/` own the Agent Runtime. Studio must never become a parallel domain kernel or reintroduce retired 2D HTML/Chrome-CDP/document-sidecar paths.
 

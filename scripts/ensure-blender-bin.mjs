@@ -10,16 +10,33 @@ const REPO_ROOT = path.resolve(__dirname, "..");
 
 export const BLENDER_VERSION = "5.3.1";
 export const BLENDER_BUILD_HASH = "6dba84d904e6";
-export const BLENDER_WIN_ZIP_URL =
-  "https://download.blender.org/release/Blender5.3/blender-5.3.1-windows-x64.zip";
-export const BLENDER_WIN_ZIP_SHA256 =
-  "7545c1e6e505297e8ba63d2cd6939daeba6c90c91946a8f6b7ef741e334b8005";
 
+export const BLENDER_ARCHIVES = {
+  win32: {
+    folder: "blender-5.3.1-windows-x64",
+    archiveName: "blender-5.3.1-windows-x64.zip",
+    url: "https://download.blender.org/release/Blender5.3/blender-5.3.1-windows-x64.zip",
+    sha256: "7545c1e6e505297e8ba63d2cd6939daeba6c90c91946a8f6b7ef741e334b8005",
+    binaryName: "blender.exe",
+  },
+  linux: {
+    folder: "blender-5.3.1-linux-x64",
+    archiveName: "blender-5.3.1-linux-x64.tar.xz",
+    url: "https://download.blender.org/release/Blender5.3/blender-5.3.1-linux-x64.tar.xz",
+    sha256: "32949925325bb85ee4273ea4c05841aa7abad81c5549c1543409f6824bc182fe",
+    binaryName: "blender",
+  },
+};
+
+export const BLENDER_WIN_ZIP_URL = BLENDER_ARCHIVES.win32.url;
+export const BLENDER_WIN_ZIP_SHA256 = BLENDER_ARCHIVES.win32.sha256;
+
+const CURRENT_ARCHIVE = BLENDER_ARCHIVES[process.platform] || BLENDER_ARCHIVES.linux;
 export const DEFAULT_CACHE_DIR = path.join(REPO_ROOT, ".cache", "blender");
 export const DEFAULT_BLENDER_BIN = path.join(
   DEFAULT_CACHE_DIR,
-  "blender-5.3.1-windows-x64",
-  process.platform === "win32" ? "blender.exe" : "blender"
+  CURRENT_ARCHIVE.folder,
+  CURRENT_ARCHIVE.binaryName
 );
 
 function sha256File(filePath) {
@@ -52,6 +69,11 @@ export function verifyBlenderBinary(binPath) {
       `Expected Blender ${BLENDER_VERSION} at ${binPath}, got:\n${out}`
     );
   }
+  if (!out.includes(BLENDER_BUILD_HASH)) {
+    throw new Error(
+      `Expected Blender build hash ${BLENDER_BUILD_HASH} at ${binPath}, got:\n${out}`
+    );
+  }
   return { binPath, versionLine: firstLine, fullOutput: out };
 }
 
@@ -69,52 +91,63 @@ export function ensureBlenderBinary({ install = false } = {}) {
         `Set BLENDER_BIN explicitly or run: node scripts/ensure-blender-bin.mjs --install`
     );
   }
-  if (process.platform !== "win32") {
+  const spec = BLENDER_ARCHIVES[process.platform];
+  if (!spec) {
     throw new Error(
-      `Automatic download in ensure-blender-bin.mjs targets Windows x64; set BLENDER_BIN on ${process.platform}.`
+      `Automatic download in ensure-blender-bin.mjs supports win32 and linux x64; set BLENDER_BIN on ${process.platform}.`
     );
   }
   fs.mkdirSync(DEFAULT_CACHE_DIR, { recursive: true });
-  const zipPath = path.join(DEFAULT_CACHE_DIR, "blender-5.3.1-windows-x64.zip");
-  const tempSeedZip = path.join(
-    process.env.LOCALAPPDATA || "",
-    "Temp",
-    "opencode",
-    "blender-5.3.1.zip"
-  );
-  if (
-    !fs.existsSync(zipPath) &&
-    tempSeedZip &&
-    fs.existsSync(tempSeedZip) &&
-    sha256File(tempSeedZip) === BLENDER_WIN_ZIP_SHA256
-  ) {
-    fs.copyFileSync(tempSeedZip, zipPath);
+  const archivePath = path.join(DEFAULT_CACHE_DIR, spec.archiveName);
+  if (process.platform === "win32") {
+    const tempSeedZip = path.join(
+      process.env.LOCALAPPDATA || "",
+      "Temp",
+      "opencode",
+      "blender-5.3.1.zip"
+    );
+    if (
+      !fs.existsSync(archivePath) &&
+      tempSeedZip &&
+      fs.existsSync(tempSeedZip) &&
+      sha256File(tempSeedZip) === spec.sha256
+    ) {
+      fs.copyFileSync(tempSeedZip, archivePath);
+    }
   }
-  if (!fs.existsSync(zipPath)) {
-    console.log(`Downloading Blender ${BLENDER_VERSION} from ${BLENDER_WIN_ZIP_URL}...`);
+  if (!fs.existsSync(archivePath)) {
+    console.log(`Downloading Blender ${BLENDER_VERSION} from ${spec.url}...`);
+    const curlBin = process.platform === "win32" ? "curl.exe" : "curl";
     const dl = spawnSync(
-      "curl.exe",
-      ["-fL", "--retry", "3", "-o", zipPath, BLENDER_WIN_ZIP_URL],
+      curlBin,
+      ["-fL", "--retry", "3", "-o", archivePath, spec.url],
       { stdio: "inherit" }
     );
     if (dl.status !== 0) {
-      throw new Error(`curl.exe failed with exit ${dl.status}`);
+      throw new Error(`${curlBin} failed with exit ${dl.status}`);
     }
   }
-  const actualSha = sha256File(zipPath);
-  if (actualSha !== BLENDER_WIN_ZIP_SHA256) {
-    fs.rmSync(zipPath, { force: true });
+  const actualSha = sha256File(archivePath);
+  if (actualSha !== spec.sha256) {
+    fs.rmSync(archivePath, { force: true });
     throw new Error(
-      `SHA256 mismatch for ${zipPath}: expected ${BLENDER_WIN_ZIP_SHA256}, got ${actualSha}`
+      `SHA256 mismatch for ${archivePath}: expected ${spec.sha256}, got ${actualSha}`
     );
   }
-  console.log(`Extracting ${zipPath} into ${DEFAULT_CACHE_DIR}...`);
-  const py = process.env.AETHERIA_PYTHON || "python";
-  let ex = spawnSync(py, ["-m", "zipfile", "-e", zipPath, DEFAULT_CACHE_DIR], {
-    stdio: "inherit",
-  });
-  if (ex.status !== 0) {
-    ex = spawnSync("tar.exe", ["-xf", zipPath, "-C", DEFAULT_CACHE_DIR], {
+  console.log(`Extracting ${archivePath} into ${DEFAULT_CACHE_DIR}...`);
+  let ex;
+  if (process.platform === "win32") {
+    const py = process.env.AETHERIA_PYTHON || "python";
+    ex = spawnSync(py, ["-m", "zipfile", "-e", archivePath, DEFAULT_CACHE_DIR], {
+      stdio: "inherit",
+    });
+    if (ex.status !== 0) {
+      ex = spawnSync("tar.exe", ["-xf", archivePath, "-C", DEFAULT_CACHE_DIR], {
+        stdio: "inherit",
+      });
+    }
+  } else {
+    ex = spawnSync("tar", ["-xf", archivePath, "-C", DEFAULT_CACHE_DIR], {
       stdio: "inherit",
     });
   }

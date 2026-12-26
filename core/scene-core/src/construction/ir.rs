@@ -240,7 +240,8 @@ pub enum GeometryIntent {
         #[serde(default)]
         thickness: Option<f64>,
     },
-    AnimeStroke {
+    #[serde(alias = "animeStroke")]
+    StrokeFx {
         points: Vec<geometry::stroke_fx::StrokePoint>,
         #[serde(default)]
         radial_sides: Option<usize>,

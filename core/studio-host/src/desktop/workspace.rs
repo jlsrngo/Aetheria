@@ -97,7 +97,11 @@ mod tests {
         let prev = get_active_workspace_root();
 
         restore_active_workspace_root_for_test(None);
-        assert!(check_allowed_path(Path::new("C:\\Windows\\win.ini")).is_err());
+        #[cfg(windows)]
+        let outside = Path::new("C:\\Windows\\win.ini");
+        #[cfg(not(windows))]
+        let outside = Path::new("/etc/passwd");
+        assert!(check_allowed_path(outside).is_err());
 
         let tmp =
             std::env::temp_dir().join(format!("aetheria_check_path_ws_{}", crate::paths::now_ms()));

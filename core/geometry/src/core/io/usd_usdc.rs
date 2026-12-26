@@ -11,14 +11,14 @@ fn read_usdc_toc(bytes: &[u8]) -> Result<Vec<UsdcSection>, String> {
     if bytes.len() < 88 || !bytes.starts_with(b"PXR-USDC") {
         return Err("USDC missing PXR-USDC header".into());
     }
-    let toc_offset = u64::from_le_bytes(bytes[16..24].try_into().unwrap()) as usize;
+    let toc_offset = u64::from_le_bytes([bytes[16], bytes[16 + 1], bytes[16 + 2], bytes[16 + 3], bytes[16 + 4], bytes[16 + 5], bytes[16 + 6], bytes[16 + 7]]) as usize;
     let toc_end = toc_offset
         .checked_add(8)
         .ok_or_else(|| "USDC TOC offset overflow".to_string())?;
     if toc_end > bytes.len() {
         return Err("USDC TOC offset out of bounds".into());
     }
-    let count = u64::from_le_bytes(bytes[toc_offset..toc_end].try_into().unwrap()) as usize;
+    let count = u64::from_le_bytes([bytes[toc_offset], bytes[toc_offset + 1], bytes[toc_offset + 2], bytes[toc_offset + 3], bytes[toc_offset + 4], bytes[toc_offset + 5], bytes[toc_offset + 6], bytes[toc_offset + 7]]) as usize;
     let toc_table_end = count
         .checked_mul(32)
         .and_then(|n| toc_end.checked_add(n))
@@ -32,8 +32,8 @@ fn read_usdc_toc(bytes: &[u8]) -> Result<Vec<UsdcSection>, String> {
         let name_raw = &bytes[base..base + 16];
         let end = name_raw.iter().position(|&b| b == 0).unwrap_or(16);
         let name = String::from_utf8_lossy(&name_raw[..end]).into_owned();
-        let start = u64::from_le_bytes(bytes[base + 16..base + 24].try_into().unwrap()) as usize;
-        let size = u64::from_le_bytes(bytes[base + 24..base + 32].try_into().unwrap()) as usize;
+        let start = u64::from_le_bytes([bytes[base + 16], bytes[base + 16 + 1], bytes[base + 16 + 2], bytes[base + 16 + 3], bytes[base + 16 + 4], bytes[base + 16 + 5], bytes[base + 16 + 6], bytes[base + 16 + 7]]) as usize;
+        let size = u64::from_le_bytes([bytes[base + 24], bytes[base + 24 + 1], bytes[base + 24 + 2], bytes[base + 24 + 3], bytes[base + 24 + 4], bytes[base + 24 + 5], bytes[base + 24 + 6], bytes[base + 24 + 7]]) as usize;
         if start.saturating_add(size) > bytes.len() {
             return Err(format!("USDC section '{name}' exceeds file bounds"));
         }
@@ -77,7 +77,7 @@ fn usdc_u64(buf: &[u8], pos: &mut usize) -> Result<u64, String> {
         .get(*pos..*pos + 8)
         .ok_or_else(|| "USDC truncated u64".to_string())?;
     *pos += 8;
-    Ok(u64::from_le_bytes(s.try_into().unwrap()))
+    Ok(u64::from_le_bytes([s[0], s[1], s[2], s[3], s[4], s[5], s[6], s[7]]))
 }
 
 fn usdc_u32(buf: &[u8], pos: &mut usize) -> Result<u32, String> {
@@ -85,7 +85,7 @@ fn usdc_u32(buf: &[u8], pos: &mut usize) -> Result<u32, String> {
         .get(*pos..*pos + 4)
         .ok_or_else(|| "USDC truncated u32".to_string())?;
     *pos += 4;
-    Ok(u32::from_le_bytes(s.try_into().unwrap()))
+    Ok(u32::from_le_bytes([s[0], s[1], s[2], s[3]]))
 }
 
 fn usdc_slice<'a>(buf: &'a [u8], pos: &mut usize, n: usize) -> Result<&'a [u8], String> {
@@ -178,7 +178,7 @@ fn usdc_tf_decompress(src: &[u8], max_out: usize) -> Result<Vec<u8>, String> {
     let mut pos = 0usize;
     for _ in 0..n_chunks {
         let sz_raw = usdc_slice(rest, &mut pos, 4)?;
-        let chunk_size = i32::from_le_bytes(sz_raw.try_into().unwrap());
+        let chunk_size = i32::from_le_bytes([sz_raw[0], sz_raw[1], sz_raw[2], sz_raw[3]]);
         if chunk_size < 0 {
             return Err("USDC negative LZ4 chunk size".into());
         }
@@ -222,9 +222,9 @@ pub(crate) fn usdc_read_compressed_ints(
         return Err("USDC compressed-int count exceeds payload size".into());
     }
     let common: i64 = if is64 {
-        i64::from_le_bytes(raw[0..8].try_into().unwrap())
+        i64::from_le_bytes([raw[0], raw[1], raw[2], raw[3], raw[4], raw[5], raw[6], raw[7]])
     } else {
-        i32::from_le_bytes(raw[0..4].try_into().unwrap()) as i64
+        i32::from_le_bytes([raw[0], raw[1], raw[2], raw[3]]) as i64
     };
     let codes = &raw[elem..elem + codes_len];
     let mut vpos = elem + codes_len;
@@ -235,9 +235,9 @@ pub(crate) fn usdc_read_compressed_ints(
         *vpos += n;
         Ok(match n {
             1 => s[0] as i8 as i64,
-            2 => i16::from_le_bytes(s.try_into().unwrap()) as i64,
-            4 => i32::from_le_bytes(s.try_into().unwrap()) as i64,
-            _ => i64::from_le_bytes(s.try_into().unwrap()),
+            2 => i16::from_le_bytes([s[0], s[1]]) as i64,
+            4 => i32::from_le_bytes([s[0], s[1], s[2], s[3]]) as i64,
+            _ => i64::from_le_bytes([s[0], s[1], s[2], s[3], s[4], s[5], s[6], s[7]]),
         })
     };
     let mut out: Vec<i64> = Vec::with_capacity(count);
@@ -314,7 +314,7 @@ fn usdc_vec3_scalar(bytes: &[u8], rep: UsdcRep) -> Result<[f64; 3], String> {
             let mut v = [0.0f64; 3];
             for c in &mut v {
                 let s = usdc_slice(bytes, &mut pos, 8)?;
-                *c = f64::from_le_bytes(s.try_into().unwrap());
+                *c = f64::from_le_bytes([s[0], s[1], s[2], s[3], s[4], s[5], s[6], s[7]]);
             }
             Ok(v)
         }
@@ -322,7 +322,7 @@ fn usdc_vec3_scalar(bytes: &[u8], rep: UsdcRep) -> Result<[f64; 3], String> {
             let mut v = [0.0f64; 3];
             for c in &mut v {
                 let s = usdc_slice(bytes, &mut pos, 4)?;
-                *c = f32::from_le_bytes(s.try_into().unwrap()) as f64;
+                *c = f32::from_le_bytes([s[0], s[1], s[2], s[3]]) as f64;
             }
             Ok(v)
         }
@@ -353,15 +353,15 @@ fn usdc_vec3_array(bytes: &[u8], rep: UsdcRep, ver: UsdcVersion) -> Result<Vec<V
         let chunk = &data[k * elem_size..(k + 1) * elem_size];
         let v = if rep.ty == 23 {
             Vec3::new(
-                f64::from_le_bytes(chunk[0..8].try_into().unwrap()),
-                f64::from_le_bytes(chunk[8..16].try_into().unwrap()),
-                f64::from_le_bytes(chunk[16..24].try_into().unwrap()),
+                f64::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3], chunk[4], chunk[5], chunk[6], chunk[7]]),
+                f64::from_le_bytes([chunk[8], chunk[8 + 1], chunk[8 + 2], chunk[8 + 3], chunk[8 + 4], chunk[8 + 5], chunk[8 + 6], chunk[8 + 7]]),
+                f64::from_le_bytes([chunk[16], chunk[16 + 1], chunk[16 + 2], chunk[16 + 3], chunk[16 + 4], chunk[16 + 5], chunk[16 + 6], chunk[16 + 7]]),
             )
         } else {
             Vec3::new(
-                f32::from_le_bytes(chunk[0..4].try_into().unwrap()) as f64,
-                f32::from_le_bytes(chunk[4..8].try_into().unwrap()) as f64,
-                f32::from_le_bytes(chunk[8..12].try_into().unwrap()) as f64,
+                f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]) as f64,
+                f32::from_le_bytes([chunk[4], chunk[4 + 1], chunk[4 + 2], chunk[4 + 3]]) as f64,
+                f32::from_le_bytes([chunk[8], chunk[8 + 1], chunk[8 + 2], chunk[8 + 3]]) as f64,
             )
         };
         if !(v.x.is_finite() && v.y.is_finite() && v.z.is_finite()) {
@@ -395,17 +395,17 @@ fn usdc_vec4_array(bytes: &[u8], rep: UsdcRep, ver: UsdcVersion) -> Result<Vec<[
         let chunk = &data[k * elem_size..(k + 1) * elem_size];
         let c = if rep.ty == 27 {
             [
-                f64::from_le_bytes(chunk[0..8].try_into().unwrap()) as f32,
-                f64::from_le_bytes(chunk[8..16].try_into().unwrap()) as f32,
-                f64::from_le_bytes(chunk[16..24].try_into().unwrap()) as f32,
-                f64::from_le_bytes(chunk[24..32].try_into().unwrap()) as f32,
+                f64::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3], chunk[4], chunk[5], chunk[6], chunk[7]]) as f32,
+                f64::from_le_bytes([chunk[8], chunk[8 + 1], chunk[8 + 2], chunk[8 + 3], chunk[8 + 4], chunk[8 + 5], chunk[8 + 6], chunk[8 + 7]]) as f32,
+                f64::from_le_bytes([chunk[16], chunk[16 + 1], chunk[16 + 2], chunk[16 + 3], chunk[16 + 4], chunk[16 + 5], chunk[16 + 6], chunk[16 + 7]]) as f32,
+                f64::from_le_bytes([chunk[24], chunk[24 + 1], chunk[24 + 2], chunk[24 + 3], chunk[24 + 4], chunk[24 + 5], chunk[24 + 6], chunk[24 + 7]]) as f32,
             ]
         } else {
             [
-                f32::from_le_bytes(chunk[0..4].try_into().unwrap()),
-                f32::from_le_bytes(chunk[4..8].try_into().unwrap()),
-                f32::from_le_bytes(chunk[8..12].try_into().unwrap()),
-                f32::from_le_bytes(chunk[12..16].try_into().unwrap()),
+                f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]),
+                f32::from_le_bytes([chunk[4], chunk[4 + 1], chunk[4 + 2], chunk[4 + 3]]),
+                f32::from_le_bytes([chunk[8], chunk[8 + 1], chunk[8 + 2], chunk[8 + 3]]),
+                f32::from_le_bytes([chunk[12], chunk[12 + 1], chunk[12 + 2], chunk[12 + 3]]),
             ]
         };
         if !c.iter().all(|v| v.is_finite()) {
@@ -439,13 +439,13 @@ fn usdc_vec2_array(bytes: &[u8], rep: UsdcRep, ver: UsdcVersion) -> Result<Vec<[
         let chunk = &data[k * elem_size..(k + 1) * elem_size];
         let uv = if rep.ty == 19 {
             [
-                f64::from_le_bytes(chunk[0..8].try_into().unwrap()) as f32,
-                f64::from_le_bytes(chunk[8..16].try_into().unwrap()) as f32,
+                f64::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3], chunk[4], chunk[5], chunk[6], chunk[7]]) as f32,
+                f64::from_le_bytes([chunk[8], chunk[8 + 1], chunk[8 + 2], chunk[8 + 3], chunk[8 + 4], chunk[8 + 5], chunk[8 + 6], chunk[8 + 7]]) as f32,
             ]
         } else {
             [
-                f32::from_le_bytes(chunk[0..4].try_into().unwrap()),
-                f32::from_le_bytes(chunk[4..8].try_into().unwrap()),
+                f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]),
+                f32::from_le_bytes([chunk[4], chunk[4 + 1], chunk[4 + 2], chunk[4 + 3]]),
             ]
         };
         if !(uv[0].is_finite() && uv[1].is_finite()) {
@@ -483,9 +483,9 @@ fn usdc_int_array(bytes: &[u8], rep: UsdcRep, ver: UsdcVersion) -> Result<Vec<i6
     for k in 0..count {
         let chunk = &data[k * elem_size..(k + 1) * elem_size];
         out.push(if is64 {
-            i64::from_le_bytes(chunk.try_into().unwrap())
+            i64::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3], chunk[4], chunk[5], chunk[6], chunk[7]])
         } else {
-            i32::from_le_bytes(chunk.try_into().unwrap()) as i64
+            i32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]) as i64
         });
     }
     Ok(out)
@@ -523,9 +523,9 @@ fn usdc_float_array(bytes: &[u8], rep: UsdcRep, ver: UsdcVersion) -> Result<Vec<
                 let lut_data = usdc_slice(bytes, &mut pos, lut_total)?.to_vec();
                 let decode_one = |chunk: &[u8]| -> f64 {
                     if elem_size == 8 {
-                        f64::from_le_bytes(chunk.try_into().unwrap())
+                        f64::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3], chunk[4], chunk[5], chunk[6], chunk[7]])
                     } else {
-                        f32::from_le_bytes(chunk.try_into().unwrap()) as f64
+                        f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]) as f64
                     }
                 };
                 let mut lut = Vec::with_capacity(lut_size);
@@ -560,9 +560,9 @@ fn usdc_float_array(bytes: &[u8], rep: UsdcRep, ver: UsdcVersion) -> Result<Vec<
     for k in 0..count {
         let chunk = &data[k * elem_size..(k + 1) * elem_size];
         out.push(if elem_size == 8 {
-            f64::from_le_bytes(chunk.try_into().unwrap())
+            f64::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3], chunk[4], chunk[5], chunk[6], chunk[7]])
         } else {
-            f32::from_le_bytes(chunk.try_into().unwrap()) as f64
+            f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]) as f64
         });
     }
     Ok(out)
@@ -581,10 +581,10 @@ fn usdc_scalar_f64(bytes: &[u8], rep: UsdcRep) -> Result<f64, String> {
     let mut pos = usdc_payload_pos(rep)?;
     if rep.ty == 8 {
         let s = usdc_slice(bytes, &mut pos, 4)?;
-        Ok(f32::from_le_bytes(s.try_into().unwrap()) as f64)
+        Ok(f32::from_le_bytes([s[0], s[1], s[2], s[3]]) as f64)
     } else {
         let s = usdc_slice(bytes, &mut pos, 8)?;
-        Ok(f64::from_le_bytes(s.try_into().unwrap()))
+        Ok(f64::from_le_bytes([s[0], s[1], s[2], s[3], s[4], s[5], s[6], s[7]]))
     }
 }
 
@@ -596,7 +596,7 @@ fn usdc_matrix4d_scalar(bytes: &[u8], rep: UsdcRep) -> Result<[f64; 16], String>
     let s = usdc_slice(bytes, &mut pos, 128)?;
     let mut m = [0.0f64; 16];
     for i in 0..16 {
-        let v = f64::from_le_bytes(s[i * 8..i * 8 + 8].try_into().unwrap());
+        let v = f64::from_le_bytes([s[i * 8], s[i * 8 + 1], s[i * 8 + 2], s[i * 8 + 3], s[i * 8 + 4], s[i * 8 + 5], s[i * 8 + 6], s[i * 8 + 7]]);
         if !v.is_finite() {
             return Err("USDC Matrix4d contains non-finite value".into());
         }
@@ -625,7 +625,7 @@ fn usdc_token_array(
         let total = count.checked_mul(4).ok_or("USDC token array overflow")?;
         let data = usdc_slice(bytes, &mut pos, total)?;
         (0..count)
-            .map(|k| u32::from_le_bytes(data[k * 4..k * 4 + 4].try_into().unwrap()) as i64)
+            .map(|k| u32::from_le_bytes([data[k * 4], data[k * 4 + 1], data[k * 4 + 2], data[k * 4 + 3]]) as i64)
             .collect()
     };
     let mut out = Vec::with_capacity(idxs.len());
@@ -748,7 +748,7 @@ fn read_usdc_bytes_with_limits(
         if tok_idx >= tokens.len() {
             return Err(format!("USDC FIELDS token index {tok_idx} out of range"));
         }
-        let raw = u64::from_le_bytes(reps_raw[i * 8..i * 8 + 8].try_into().unwrap());
+        let raw = u64::from_le_bytes([reps_raw[i * 8], reps_raw[i * 8 + 1], reps_raw[i * 8 + 2], reps_raw[i * 8 + 3], reps_raw[i * 8 + 4], reps_raw[i * 8 + 5], reps_raw[i * 8 + 6], reps_raw[i * 8 + 7]]);
         fields.push((tok_idx, usdc_decode_rep(raw)));
     }
 

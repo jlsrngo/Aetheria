@@ -506,8 +506,12 @@ fn finish_branch_project(
                     } else {
                         continue;
                     };
-                    let ci = mesh.faces[fi].verts.iter().position(|&v| v == shared_gv).unwrap();
-                    queue.push_back((nb, assigned[fi].as_ref().unwrap()[ci][0]));
+                    if let (Some(ci), Some(a)) = (
+                        mesh.faces[fi].verts.iter().position(|&v| v == shared_gv),
+                        assigned[fi].as_ref(),
+                    ) {
+                        queue.push_back((nb, a[ci][0]));
+                    }
                 }
             }
         }
@@ -601,7 +605,7 @@ pub fn smart_uv_project(
             for pn in &project_normals {
                 angle_test = angle_test.max(pn.dot(norms[fi]));
             }
-            if best.is_none() || angle_test < best.unwrap().0 {
+            if best.is_none_or(|b| angle_test < b.0) {
                 best = Some((angle_test, fi));
             }
         }
@@ -778,9 +782,13 @@ pub fn follow_active_quads(
     let mut queue: VecDeque<usize> = VecDeque::new();
     queue.push_back(active_face);
     let uv_at = |mesh: &PolyMesh, store: &Vec<Option<Vec<[f64; 2]>>>, fi: usize, gv: usize| -> [f64; 2] {
-        let _ = mesh;
-        let ci = mesh.faces[fi].verts.iter().position(|&v| v == gv).unwrap();
-        store[fi].as_ref().unwrap()[ci]
+        let Some(ci) = mesh.faces[fi].verts.iter().position(|&v| v == gv) else {
+            return [0.0; 2];
+        };
+        store[fi]
+            .as_ref()
+            .and_then(|v| v.get(ci).copied())
+            .unwrap_or([0.0; 2])
     };
     while let Some(fi) = queue.pop_front() {
         for &(nb, (ea, eb)) in &adj[fi] {
@@ -797,11 +805,13 @@ pub fn follow_active_quads(
             let perp = [edge[1] / elen, -edge[0] / elen];
             let mut cen = [0.0f64; 2];
             let mut cnt = 0.0f64;
-            for (ci, &gv) in mesh.faces[fi].verts.iter().enumerate() {
-                if gv != ea && gv != eb {
-                    let p = out[fi].as_ref().unwrap()[ci];
-                    cen = [cen[0] + p[0], cen[1] + p[1]];
-                    cnt += 1.0;
+            if let Some(fi_out) = out[fi].as_ref() {
+                for (ci, &gv) in mesh.faces[fi].verts.iter().enumerate() {
+                    if gv != ea && gv != eb {
+                        let p = fi_out[ci];
+                        cen = [cen[0] + p[0], cen[1] + p[1]];
+                        cnt += 1.0;
+                    }
                 }
             }
             let mid = [(ua[0] + ub[0]) * 0.5, (ua[1] + ub[1]) * 0.5];
@@ -817,17 +827,17 @@ pub fn follow_active_quads(
                     let others: Vec<usize> = nverts.iter().copied().filter(|&v| v != ea && v != eb).collect();
                     let sides: Vec<f64> = others
                         .iter()
-                        .map(|&o| {
-                            let pos = nverts.iter().position(|&v| v == o).unwrap();
+                        .filter_map(|&o| {
+                            let pos = nverts.iter().position(|&v| v == o)?;
                             let prev = nverts[(pos + nverts.len() - 1) % nverts.len()];
                             let next = nverts[(pos + 1) % nverts.len()];
-                            if prev == ea || next == ea {
+                            Some(if prev == ea || next == ea {
                                 (mesh.verts[o] - mesh.verts[ea]).len()
                             } else if prev == eb || next == eb {
                                 (mesh.verts[o] - mesh.verts[eb]).len()
                             } else {
                                 (mesh.verts[o] - mesh.verts[ea]).len().min((mesh.verts[o] - mesh.verts[eb]).len())
-                            }
+                            })
                         })
                         .collect();
                     let s3 = if sides.is_empty() {

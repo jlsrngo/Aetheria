@@ -108,22 +108,12 @@ pub(super) fn eval_op(
                             let cardinal = |cm: [f32; 3], c0v: [f32; 3], c1v: [f32; 3], cp: [f32; 3]| {
                                 let f2 = f * f;
                                 let f3 = f2 * f;
-                                [
-                                    0.0,
-                                    1.0,
-                                    2.0,
-                                ]
-                                .iter()
-                                .zip([0, 1, 2])
-                                .map(|(_, k)| {
+                                std::array::from_fn(|k| {
                                     0.5 * ((2.0 * c0v[k])
                                         + (-cm[k] + c1v[k]) * f
                                         + (2.0 * cm[k] - 5.0 * c0v[k] + 4.0 * c1v[k] - cp[k]) * f2
                                         + (-cm[k] + 3.0 * c0v[k] - 3.0 * c1v[k] + cp[k]) * f3)
                                 })
-                                .collect::<Vec<_>>()
-                                .try_into()
-                                .unwrap()
                             };
                             cardinal(pm.1, c0, c1, p2.1)
                         }

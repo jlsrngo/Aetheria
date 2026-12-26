@@ -245,7 +245,7 @@ mod tests {
             resolve_stream_video_target(Some(&ws), None, Some("../secret.mp4")).unwrap_err();
         assert_eq!(err_file.0, StatusCode::FORBIDDEN);
 
-        let ok_rel = resolve_stream_video_target(Some(&ws), None, Some("demo.mp4")).unwrap();
+        let ok_rel = resolve_stream_video_target(Some(&ws), None, Some("demo.mp4")).expect("resolve relative video target");
         assert_eq!(ok_rel, ws.join("output").join("demo.mp4"));
 
         let inside_abs = ws.join("output").join("demo.mp4");
@@ -254,7 +254,7 @@ mod tests {
             Some(inside_abs.to_string_lossy().as_ref()),
             None,
         )
-        .unwrap();
+        .expect("resolve absolute video target");
         assert_eq!(Path::new(&ok_abs), inside_abs.as_path());
 
         let _ = std::fs::remove_dir_all(&ws);

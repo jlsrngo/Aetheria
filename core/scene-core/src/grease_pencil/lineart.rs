@@ -606,7 +606,9 @@ pub fn gp_lineart_strokes(
         used[s] = true;
         let mut chain: Vec<glam::Vec3> = vec![segments[s].0, segments[s].1];
         loop {
-            let end = *chain.last().unwrap();
+            let Some(&end) = chain.last() else {
+                break;
+            };
             let ek = qkey(end);
             let Some(next) = by_start
                 .get(&ek)
@@ -641,7 +643,12 @@ pub fn gp_lineart_strokes(
             chain = rdp_smooth_chain(&chain, params.chain_smooth_tolerance);
         }
         if chain.len() >= 2 {
-            if chain.len() >= 4 && qkey(chain[0]) == qkey(*chain.last().unwrap()) {
+            if chain.len() >= 4
+                && chain
+                    .last()
+                    .copied()
+                    .is_some_and(|last| qkey(chain[0]) == qkey(last))
+            {
                 let ring_len = chain.len() - 1;
                 if let Some((min_i, _)) = (0..ring_len)
                     .map(|i| (i, qkey(chain[i])))

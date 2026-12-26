@@ -54,8 +54,8 @@ fn g9_forma_scene_sandbox_blocks_fs_import_size_and_triangle_abuse() {
     assert!(huge.len() > MAX_FORMA_SCRIPT_BYTES);
     let err_sz = sess.eval_script(Dialect::Pipe, &huge, true).unwrap_err();
     assert!(
-        err_sz.contains("64 KiB"),
-        "expected 64 KiB limit error, got: {err_sz}"
+        err_sz.contains("256 KiB"),
+        "expected 256 KiB limit error, got: {err_sz}"
     );
 
     let mut sess_tri = FormaSceneSession::new();

@@ -483,10 +483,13 @@ pub fn render_scene_streaming_png<W: std::io::Write>(
                     r_row[o + 2] = (b * 255.0 + 0.5) as u8;
                     r_row[o + 3] = (alpha * 255.0 + 0.5) as u8;
                 }
-                stats.lock().unwrap().push((row_l, row_env, sh_hits, sh_tests));
+                stats
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .push((row_l, row_env, sh_hits, sh_tests));
             });
 
-            for (rl, re, sh, st) in stats.into_inner().unwrap() {
+            for (rl, re, sh, st) in stats.into_inner().unwrap_or_else(|e| e.into_inner()) {
                 for (a, b) in audit_acc.light_energy.iter_mut().zip(rl) { *a += b; }
                 audit_acc.env_energy += re;
                 audit_acc.shadow_hits += sh;

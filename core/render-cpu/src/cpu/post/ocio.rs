@@ -534,26 +534,26 @@ mod tests {
     #[test]
     fn default_config_gamma_roundtrip() {
         let cfg = OcioConfig::default_config();
-        let linear = cfg.convert([0.25, 0.5, 1.0], "srgb_texture", "linear").unwrap();
+        let linear = cfg.convert([0.25, 0.5, 1.0], "srgb_texture", "linear").expect("srgb to linear");
         assert!((linear[1] - 0.5f64.powf(2.2)).abs() < 1e-12);
-        let back = cfg.convert(linear, "linear", "srgb_texture").unwrap();
+        let back = cfg.convert(linear, "linear", "srgb_texture").expect("linear to srgb");
         assert!((back[1] - 0.5).abs() < 1e-9);
-        let via_role = cfg.convert([0.5, 0.5, 0.5], "default", "srgb_texture").unwrap();
+        let via_role = cfg.convert([0.5, 0.5, 0.5], "default", "srgb_texture").expect("role to srgb");
         assert!((via_role[0] - 0.5f64.powf(1.0 / 2.2)).abs() < 1e-9);
-        assert_eq!(cfg.view_colorspace("sRGB", "Standard").unwrap(), "srgb_texture");
+        assert_eq!(cfg.view_colorspace("sRGB", "Standard").expect("view colorspace"), "srgb_texture");
         assert!(cfg.convert([0.0; 3], "nope", "linear").is_err());
     }
 
     #[test]
     fn parsed_config_matrix_and_inverse_conversion() {
-        let cfg = parse_ocio_config(SAMPLE).unwrap();
+        let cfg = parse_ocio_config(SAMPLE).expect("parse sample ocio config");
         assert_eq!(cfg.roles.get("default").map(|s| s.as_str()), Some("lin"));
-        assert_eq!(cfg.view_colorspace("sRGB", "Standard").unwrap(), "srgb");
+        assert_eq!(cfg.view_colorspace("sRGB", "Standard").expect("sample view colorspace"), "srgb");
         assert!(cfg.convert([1.0, 1.0, 1.0], "double", "srgb").is_err());
 
-        let v = cfg.convert([1.0, 2.0, 3.0], "double", "lin").unwrap();
+        let v = cfg.convert([1.0, 2.0, 3.0], "double", "lin").expect("double to lin");
         assert_eq!(v, [3.0, 4.0, 6.0]);
-        let back = cfg.convert(v, "lin", "double").unwrap();
+        let back = cfg.convert(v, "lin", "double").expect("lin to double");
         assert!((back[0] - 1.0).abs() < 1e-12 && (back[1] - 2.0).abs() < 1e-12 && (back[2] - 3.0).abs() < 1e-12);
         assert!(parse_ocio_config("roles:\n  default: x\n").is_err());
     }
@@ -573,7 +573,7 @@ mod tests {
             gamma: 2.0,
             ..Default::default()
         };
-        let out = apply_display_transform([0.25, 0.5, 1.0], &raw).unwrap();
+        let out = apply_display_transform([0.25, 0.5, 1.0], &raw).expect("apply raw transform");
         assert!((out[0] - 0.25).abs() < 1e-9, "raw out={out:?}");
         assert!((out[1] - 1.0).abs() < 1e-9);
         assert!((out[2] - 4.0).abs() < 1e-9);
@@ -584,17 +584,17 @@ mod tests {
         assert!(apply_display_transform([0.5; 3], &bad_temp).is_err());
 
         let fc = OcioSettings { view: ViewTransform::FalseColor, ..Default::default() };
-        let black = apply_display_transform([0.0; 3], &fc).unwrap();
+        let black = apply_display_transform([0.0; 3], &fc).expect("false color black");
         assert!(black.iter().all(|&v| v.abs() < 1e-9), "black={black:?}");
-        let mid = apply_display_transform([0.18; 3], &fc).unwrap();
+        let mid = apply_display_transform([0.18; 3], &fc).expect("false color mid");
         assert!(mid[1] >= mid[0] && mid[1] >= mid[2], "mid false color={mid:?}");
-        let bright = apply_display_transform([8.0; 3], &fc).unwrap();
+        let bright = apply_display_transform([8.0; 3], &fc).expect("false color bright");
         assert!(bright.iter().all(|&v| v > 0.9), "bright={bright:?}");
 
         let fl = OcioSettings { view: ViewTransform::FilmicLog, ..Default::default() };
-        let a = apply_display_transform([0.01; 3], &fl).unwrap()[0];
-        let b = apply_display_transform([1.0; 3], &fl).unwrap()[0];
-        let c = apply_display_transform([100.0; 3], &fl).unwrap()[0];
+        let a = apply_display_transform([0.01; 3], &fl).expect("filmic log a")[0];
+        let b = apply_display_transform([1.0; 3], &fl).expect("filmic log b")[0];
+        let c = apply_display_transform([100.0; 3], &fl).expect("filmic log c")[0];
         assert!(a < b && b < c, "filmic log monotonic {a} {b} {c}");
 
         let curved = OcioSettings {
@@ -603,10 +603,10 @@ mod tests {
             curves: vec![(0.0, 0.0), (0.5, 0.75), (1.0, 1.0)],
             ..Default::default()
         };
-        let out = apply_display_transform([0.5, 0.25, 1.0], &curved).unwrap();
+        let out = apply_display_transform([0.5, 0.25, 1.0], &curved).expect("apply curved transform");
         assert!((out[0] - 0.75).abs() < 1e-9 && (out[1] - 0.375).abs() < 1e-9, "curved={out:?}");
 
-        assert_eq!(ViewTransform::from_name("AgX").unwrap(), ViewTransform::Agx);
+        assert_eq!(ViewTransform::from_name("AgX").expect("parse AgX"), ViewTransform::Agx);
         assert!(ViewTransform::from_name("nope").unwrap_err().contains("[CHECK]"));
         assert!(OcioSettings::default().is_neutral());
     }

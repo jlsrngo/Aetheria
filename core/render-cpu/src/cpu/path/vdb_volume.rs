@@ -259,7 +259,7 @@ fn read_string(data: &[u8], cur: &mut usize) -> Result<String, String> {
     if *cur + 4 > data.len() {
         return Err("unexpected EOF reading string length".into());
     }
-    let len = u32::from_le_bytes(data[*cur..*cur + 4].try_into().unwrap()) as usize;
+    let len = u32::from_le_bytes([data[*cur], data[*cur + 1], data[*cur + 2], data[*cur + 3]]) as usize;
     *cur += 4;
     if *cur + len > data.len() {
         return Err("unexpected EOF reading string payload".into());
@@ -285,7 +285,7 @@ fn read_metamap(data: &[u8], cur: &mut usize) -> Result<BTreeMap<String, (String
     if *cur + 4 > data.len() {
         return Err("unexpected EOF reading MetaMap count".into());
     }
-    let count = u32::from_le_bytes(data[*cur..*cur + 4].try_into().unwrap()) as usize;
+    let count = u32::from_le_bytes([data[*cur], data[*cur + 1], data[*cur + 2], data[*cur + 3]]) as usize;
     *cur += 4;
     let mut out = BTreeMap::new();
     for _ in 0..count {
@@ -294,7 +294,7 @@ fn read_metamap(data: &[u8], cur: &mut usize) -> Result<BTreeMap<String, (String
         if *cur + 4 > data.len() {
             return Err("unexpected EOF reading MetaMap value length".into());
         }
-        let len = u32::from_le_bytes(data[*cur..*cur + 4].try_into().unwrap()) as usize;
+        let len = u32::from_le_bytes([data[*cur], data[*cur + 1], data[*cur + 2], data[*cur + 3]]) as usize;
         *cur += 4;
         if *cur + len > data.len() {
             return Err("unexpected EOF reading MetaMap value bytes".into());
@@ -448,18 +448,18 @@ pub fn read_vdb_bytes(data: &[u8]) -> Result<Vec<VdbFloatGrid>, String> {
         return Err("[CHECK] Invalid OpenVDB magic header (expected ' BDV\\0\\0\\0\\0')".into());
     }
     let mut cur = 8usize;
-    let file_ver = u32::from_le_bytes(data[cur..cur + 4].try_into().unwrap());
+    let file_ver = u32::from_le_bytes([data[cur], data[cur + 1], data[cur + 2], data[cur + 3]]);
     cur += 4;
     if file_ver < 220 {
         return Err(format!("[CHECK] Unsupported OpenVDB file version {file_ver}"));
     }
-    let _lib_maj = u32::from_le_bytes(data[cur..cur + 4].try_into().unwrap());
+    let _lib_maj = u32::from_le_bytes([data[cur], data[cur + 1], data[cur + 2], data[cur + 3]]);
     cur += 4;
-    let _lib_min = u32::from_le_bytes(data[cur..cur + 4].try_into().unwrap());
+    let _lib_min = u32::from_le_bytes([data[cur], data[cur + 1], data[cur + 2], data[cur + 3]]);
     cur += 4;
     let has_offsets = data[cur] != 0;
     cur += 1;
-    let compression = u32::from_le_bytes(data[cur..cur + 4].try_into().unwrap());
+    let compression = u32::from_le_bytes([data[cur], data[cur + 1], data[cur + 2], data[cur + 3]]);
     cur += 4;
     if compression != COMPRESS_NONE {
         return Err(format!(
@@ -474,7 +474,7 @@ pub fn read_vdb_bytes(data: &[u8]) -> Result<Vec<VdbFloatGrid>, String> {
     if cur + 4 > data.len() {
         return Err("unexpected EOF reading VDB grid count".into());
     }
-    let grid_count = u32::from_le_bytes(data[cur..cur + 4].try_into().unwrap()) as usize;
+    let grid_count = u32::from_le_bytes([data[cur], data[cur + 1], data[cur + 2], data[cur + 3]]) as usize;
     cur += 4;
 
     struct Desc {
@@ -496,9 +496,9 @@ pub fn read_vdb_bytes(data: &[u8]) -> Result<Vec<VdbFloatGrid>, String> {
             if cur + 24 > data.len() {
                 return Err("unexpected EOF reading GridDescriptor offsets".into());
             }
-            let gp = i64::from_le_bytes(data[cur..cur + 8].try_into().unwrap()) as usize;
-            let bp = i64::from_le_bytes(data[cur + 8..cur + 16].try_into().unwrap()) as usize;
-            let _ep = i64::from_le_bytes(data[cur + 16..cur + 24].try_into().unwrap()) as usize;
+            let gp = i64::from_le_bytes([data[cur], data[cur + 1], data[cur + 2], data[cur + 3], data[cur + 4], data[cur + 5], data[cur + 6], data[cur + 7]]) as usize;
+            let bp = i64::from_le_bytes([data[cur + 8], data[cur + 8 + 1], data[cur + 8 + 2], data[cur + 8 + 3], data[cur + 8 + 4], data[cur + 8 + 5], data[cur + 8 + 6], data[cur + 8 + 7]]) as usize;
+            let _ep = i64::from_le_bytes([data[cur + 16], data[cur + 16 + 1], data[cur + 16 + 2], data[cur + 16 + 3], data[cur + 16 + 4], data[cur + 16 + 5], data[cur + 16 + 6], data[cur + 16 + 7]]) as usize;
             cur += 24;
             (gp, bp)
         } else {
@@ -521,7 +521,7 @@ pub fn read_vdb_bytes(data: &[u8]) -> Result<Vec<VdbFloatGrid>, String> {
         if cur + 4 > data.len() {
             return Err("unexpected EOF reading grid compression".into());
         }
-        let g_comp = u32::from_le_bytes(data[cur..cur + 4].try_into().unwrap());
+        let g_comp = u32::from_le_bytes([data[cur], data[cur + 1], data[cur + 2], data[cur + 3]]);
         cur += 4;
         if g_comp != COMPRESS_NONE {
             return Err(format!("[CHECK] Compressed grid '{g_comp:#x}' not supported"));
@@ -536,16 +536,16 @@ pub fn read_vdb_bytes(data: &[u8]) -> Result<Vec<VdbFloatGrid>, String> {
         }
         let mut mat = [0.0f64; 16];
         for i in 0..16 {
-            mat[i] = f64::from_le_bytes(data[cur + i * 8..cur + i * 8 + 8].try_into().unwrap());
+            mat[i] = f64::from_le_bytes([data[cur + i * 8], data[cur + i * 8 + 1], data[cur + i * 8 + 2], data[cur + i * 8 + 3], data[cur + i * 8 + 4], data[cur + i * 8 + 5], data[cur + i * 8 + 6], data[cur + i * 8 + 7]]);
         }
         cur = d.block_pos;
         if cur + 16 > data.len() {
             return Err("unexpected EOF reading Tree header".into());
         }
-        let _buf_count = u32::from_le_bytes(data[cur..cur + 4].try_into().unwrap());
-        let background = f32::from_le_bytes(data[cur + 4..cur + 8].try_into().unwrap());
-        let _num_tiles = u32::from_le_bytes(data[cur + 8..cur + 12].try_into().unwrap());
-        let num_children = u32::from_le_bytes(data[cur + 12..cur + 16].try_into().unwrap()) as usize;
+        let _buf_count = u32::from_le_bytes([data[cur], data[cur + 1], data[cur + 2], data[cur + 3]]);
+        let background = f32::from_le_bytes([data[cur + 4], data[cur + 4 + 1], data[cur + 4 + 2], data[cur + 4 + 3]]);
+        let _num_tiles = u32::from_le_bytes([data[cur + 8], data[cur + 8 + 1], data[cur + 8 + 2], data[cur + 8 + 3]]);
+        let num_children = u32::from_le_bytes([data[cur + 12], data[cur + 12 + 1], data[cur + 12 + 2], data[cur + 12 + 3]]) as usize;
         cur += 16;
 
         let mut leaf_origins_masks: Vec<([i32; 3], [u64; 8])> = Vec::new();
@@ -553,13 +553,13 @@ pub fn read_vdb_bytes(data: &[u8]) -> Result<Vec<VdbFloatGrid>, String> {
             if cur + 12 + 512 * 8 * 2 > data.len() {
                 return Err("unexpected EOF reading Root/Internal5 node".into());
             }
-            let rx = i32::from_le_bytes(data[cur..cur + 4].try_into().unwrap());
-            let ry = i32::from_le_bytes(data[cur + 4..cur + 8].try_into().unwrap());
-            let rz = i32::from_le_bytes(data[cur + 8..cur + 12].try_into().unwrap());
+            let rx = i32::from_le_bytes([data[cur], data[cur + 1], data[cur + 2], data[cur + 3]]);
+            let ry = i32::from_le_bytes([data[cur + 4], data[cur + 4 + 1], data[cur + 4 + 2], data[cur + 4 + 3]]);
+            let rz = i32::from_le_bytes([data[cur + 8], data[cur + 8 + 1], data[cur + 8 + 2], data[cur + 8 + 3]]);
             cur += 12;
             let mut n5_cmask = [0u64; 512];
             for i in 0..512 {
-                n5_cmask[i] = u64::from_le_bytes(data[cur + i * 8..cur + i * 8 + 8].try_into().unwrap());
+                n5_cmask[i] = u64::from_le_bytes([data[cur + i * 8], data[cur + i * 8 + 1], data[cur + i * 8 + 2], data[cur + i * 8 + 3], data[cur + i * 8 + 4], data[cur + i * 8 + 5], data[cur + i * 8 + 6], data[cur + i * 8 + 7]]);
             }
             cur += 512 * 8;
             cur += 512 * 8;
@@ -579,7 +579,7 @@ pub fn read_vdb_bytes(data: &[u8]) -> Result<Vec<VdbFloatGrid>, String> {
                     }
                     let mut n4_cmask = [0u64; 64];
                     for i in 0..64 {
-                        n4_cmask[i] = u64::from_le_bytes(data[cur + i * 8..cur + i * 8 + 8].try_into().unwrap());
+                        n4_cmask[i] = u64::from_le_bytes([data[cur + i * 8], data[cur + i * 8 + 1], data[cur + i * 8 + 2], data[cur + i * 8 + 3], data[cur + i * 8 + 4], data[cur + i * 8 + 5], data[cur + i * 8 + 6], data[cur + i * 8 + 7]]);
                     }
                     cur += 64 * 8;
                     cur += 64 * 8;
@@ -598,7 +598,7 @@ pub fn read_vdb_bytes(data: &[u8]) -> Result<Vec<VdbFloatGrid>, String> {
                             }
                             let mut lmask = [0u64; 8];
                             for i in 0..8 {
-                                lmask[i] = u64::from_le_bytes(data[cur + i * 8..cur + i * 8 + 8].try_into().unwrap());
+                                lmask[i] = u64::from_le_bytes([data[cur + i * 8], data[cur + i * 8 + 1], data[cur + i * 8 + 2], data[cur + i * 8 + 3], data[cur + i * 8 + 4], data[cur + i * 8 + 5], data[cur + i * 8 + 6], data[cur + i * 8 + 7]]);
                             }
                             cur += 64;
                             leaf_origins_masks.push(([lox, loy, loz], lmask));
@@ -615,9 +615,7 @@ pub fn read_vdb_bytes(data: &[u8]) -> Result<Vec<VdbFloatGrid>, String> {
             }
             let mut values = Vec::with_capacity(512);
             for i in 0..512 {
-                values.push(f32::from_le_bytes(
-                    data[cur + i * 4..cur + i * 4 + 4].try_into().unwrap(),
-                ));
+                values.push(f32::from_le_bytes([data[cur + i * 4], data[cur + i * 4 + 1], data[cur + i * 4 + 2], data[cur + i * 4 + 3]]));
             }
             cur += 512 * 4;
             leaves.insert(

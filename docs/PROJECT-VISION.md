@@ -26,7 +26,7 @@ Fundamental difference from traditional 3D tools:
 | **4** | **Material Graph & 3D Texture Baking** | `core/material` (Material IR, evaluator, 3D baker) + `core/scene-core/src/{style_pack,material_painter}.rs` |
 | **5** | **Rigging, IK, Skinning & Shape Keys** | `core/rigging` (GVB/CoR/DQS/LBS bind, FABRIK IK solve, hygiene lint, `ShapeKeyBank` pose drivers & lip-sync) |
 | **6** | **Animation, Motion Evaluation & Physics / Cloth** | `core/motion` (Universal Motion IR, JoltPhysics rigid bodies/ragdolls/character, XPBD cloth/strands, secondary springs, particles) |
-| **7** | **Spatial BVH & GPU / Offline Rendering** | `core/render-gpu` (`wgpu` + WGSL: Anime Film #1, Stylized 3D, Semi-Realistic PBR) + `core/render-cpu` (BVH4 picking & OpenPBR CPU oracle) |
+| **7** | **Spatial BVH & GPU / Offline Rendering** | `core/render-gpu` (`wgpu` + WGSL: multi-style PBR & NPR shading) + `core/render-cpu` (BVH4 picking & OpenPBR CPU oracle) |
 | **8** | **Voiceover, Lip-Sync, SFX & Timeline Authoring** | `core/audio/` + `core/llm-runtime/src/tool/{film_audio,voicebox,sfx}.rs` + Studio UI (`ui/src/panels/studio/{studio_preview,rig_studio,timeline,rig_mannequin,viewport}.rs`) |
 | **9** | **Compositor, Sequencer & Native H.264/AAC MP4 Export** | `core/scene-core/src/{compositor,sequencer,video_export}.rs` (`UnifiedScene` RGBA pipe + `core/audio` -> FFmpeg MP4/AAC) |
 
@@ -52,8 +52,8 @@ Fundamental difference from traditional 3D tools:
 ## 4. Development Focus Going Forward
 
 With consolidation into the 11-unit `core/` workspace complete, ongoing work focuses directly on raising production quality inside the authoritative owners:
-1. **Geometry & Sculpt Fidelity (`core/geometry` + `core/conditioning`):** Higher-craft organic/anatomical/garment/hard-surface modeling ops, non-destructive modifiers, anime stroke FX, and clean UV/retopology conditioning.
+1. **Geometry & Sculpt Fidelity (`core/geometry` + `core/conditioning`):** Higher-craft organic/anatomical/garment/hard-surface modeling ops, non-destructive modifiers, 2D-in-3D stroke FX, and clean UV/retopology conditioning.
 2. **Rigging & Deformation Quality (`core/rigging`):** Using `bind::skin_metrics` to continuously benchmark and improve joint volume preservation, twist handling, pose-driven correctives, and facial lip-sync rigs.
 3. **Motion & Physics Realism (`core/motion`):** Richer multi-track animation blending, ground contact, secondary cloth/hair dynamics, and camera choreography.
-4. **Lookdev & Rendering (`core/material` + `core/render-gpu` + `core/scene-core/src/{compositor,sequencer}`):** Genshin-grade Smooth Anime Film shading, clean NPR outlines, PBR/MToon parity, and multi-shot compositor output.
+4. **Lookdev & Rendering (`core/material` + `core/render-gpu` + `core/scene-core/src/{compositor,sequencer}`):** Style-neutral PBR & NPR shading, optional outlines, shader parity, and multi-shot compositor output.
 5. **Audio & Export (`core/audio` + `core/scene-core/src/video_export.rs`):** Expressive voiceovers, tight lip-sync/SFX timing, and smooth native MP4 export.

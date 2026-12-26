@@ -234,8 +234,8 @@ pub(crate) fn combine_color_value(mode: CombineMode, v: [f32; 4]) -> Result<[f32
         CombineMode::Rgba => [v[0], v[1], v[2]],
         CombineMode::Hsva => hsv_to_rgb([v[0], v[1], v[2]]),
         CombineMode::Hsla => hsl_to_rgb([v[0], v[1], v[2]]),
-        CombineMode::Ycca => ycbcr_to_rgb(v[0..3].try_into().unwrap(), 0.2126, 0.7152, 0.0722, true),
-        CombineMode::Yuva => ycbcr_to_rgb(v[0..3].try_into().unwrap(), 0.299, 0.587, 0.114, false),
+        CombineMode::Ycca => ycbcr_to_rgb([v[0], v[1], v[2]], 0.2126, 0.7152, 0.0722, true),
+        CombineMode::Yuva => ycbcr_to_rgb([v[0], v[1], v[2]], 0.299, 0.587, 0.114, false),
     };
     Ok([rgb[0], rgb[1], rgb[2], v[3]])
 }
@@ -600,8 +600,9 @@ pub(crate) fn murmur3_x64_128(data: &[u8], seed: u32) -> (u64, u64) {
     let mut h2 = seed as u64;
     let nblocks = data.len() / 16;
     for i in 0..nblocks {
-        let mut k1 = u64::from_le_bytes(data[i * 16..i * 16 + 8].try_into().unwrap());
-        let mut k2 = u64::from_le_bytes(data[i * 16 + 8..i * 16 + 16].try_into().unwrap());
+        let o = i * 16;
+        let mut k1 = u64::from_le_bytes([data[o], data[o + 1], data[o + 2], data[o + 3], data[o + 4], data[o + 5], data[o + 6], data[o + 7]]);
+        let mut k2 = u64::from_le_bytes([data[o + 8], data[o + 9], data[o + 10], data[o + 11], data[o + 12], data[o + 13], data[o + 14], data[o + 15]]);
         k1 = k1.wrapping_mul(C1);
         k1 = k1.rotate_left(31);
         k1 = k1.wrapping_mul(C2);
@@ -1587,10 +1588,9 @@ pub(crate) fn eval_color_ramp(
     if x <= sorted[0].position {
         return Ok(sorted[0].color);
     }
-    if x >= sorted.last().unwrap().position {
-        return Ok(sorted.last().unwrap().color);
-    }
-    let seg = sorted.windows(2).position(|w| x >= w[0].position && x <= w[1].position).unwrap();
+    let Some(last) = sorted.last() else { return Ok([0.0; 4]); };
+    if x >= last.position { return Ok(last.color); }
+    let Some(seg) = sorted.windows(2).position(|w| x >= w[0].position && x <= w[1].position) else { return Ok(last.color); };
     let (p1, p2) = (sorted[seg], sorted[seg + 1]);
     let span = p2.position - p1.position;
     let t = if span > 0.0 { (x - p1.position) / span } else { 0.0 };

@@ -212,7 +212,7 @@ mod tests {
             (4.0, 0.0, 0.0, 2.0),
             (6.0, 0.0, 0.0, 4.0),
         ]);
-        let tree = LightTree::build(&lights).unwrap();
+        let tree = LightTree::build(&lights).expect("build light tree");
         assert_eq!(tree.light_count, 4);
         assert!((tree.total_energy - 8.0).abs() < 1e-12);
         let expected = [1.0 / 8.0, 1.0 / 8.0, 2.0 / 8.0, 4.0 / 8.0];
@@ -230,12 +230,12 @@ mod tests {
             (3.0, 1.0, 0.0, 3.0),
             (1.0, 4.0, 2.0, 4.0),
         ]);
-        let tree = LightTree::build(&lights).unwrap();
+        let tree = LightTree::build(&lights).expect("build light tree");
         let n = 20000usize;
         let mut counts = [0usize; 3];
         for k in 0..n {
             let u = (k as f64 + 0.5) / n as f64;
-            let (idx, pdf) = tree.pick(u).unwrap();
+            let (idx, pdf) = tree.pick(u).expect("pick light");
             assert!(pdf > 0.0);
             counts[idx] += 1;
         }
@@ -244,7 +244,7 @@ mod tests {
             let freq = counts[i] as f64 / n as f64;
             assert!((freq - shares[i]).abs() < 0.02, "light {i} freq {freq} vs {}", shares[i]);
         }
-        assert_eq!(tree.pick(0.0).unwrap().0, tree.pick(0.0).unwrap().0, "deterministic pick");
+        assert_eq!(tree.pick(0.0).expect("pick 0").0, tree.pick(0.0).expect("pick 0 again").0, "deterministic pick");
     }
 
     #[test]
@@ -254,7 +254,7 @@ mod tests {
         let mapped = energies_from_lights(&[a, b]);
         assert!((mapped[0].energy - 10.0).abs() < 1e-9);
         assert!((mapped[1].energy - 30.0).abs() < 1e-9);
-        let tree = LightTree::build(&mapped).unwrap();
+        let tree = LightTree::build(&mapped).expect("build mapped light tree");
         assert!((tree.pdf_of(1) - 0.75).abs() < 1e-12);
 
         assert!((solid_angle(1.0, 2.0) - 2.0 * std::f64::consts::PI * (1.0 - (0.75f64).sqrt())).abs() < 1e-12);

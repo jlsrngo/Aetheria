@@ -82,10 +82,15 @@ pub fn build_rope_2d(
     }
 
     let mut rig = bind_rigid_2d(name, Some("anchor_a"), &parts, 60.0, Vec2::new(0.0, -9.81), None, 100.0)?;
-    let a_id = rig.link_id("anchor_a").unwrap();
+    let a_id = rig
+        .link_id("anchor_a")
+        .ok_or_else(|| "missing link 'anchor_a'".to_string())?;
     let mut prev = a_id;
     for i in 0..segs {
-        let cur = rig.link_id(&format!("seg_{i}")).unwrap();
+        let seg_name = format!("seg_{i}");
+        let cur = rig
+            .link_id(&seg_name)
+            .ok_or_else(|| format!("missing link '{seg_name}'"))?;
         let jw = from + dir * ((i as f64) * seg_len);
         rig.add_joint_world(
             format!("j_rope_{i}"),
@@ -100,8 +105,13 @@ pub fn build_rope_2d(
         prev = cur;
     }
     if pin_end {
-        let b_id = rig.link_id("anchor_b").unwrap();
-        let last_seg = rig.link_id(&format!("seg_{}", segs - 1)).unwrap();
+        let b_id = rig
+            .link_id("anchor_b")
+            .ok_or_else(|| "missing link 'anchor_b'".to_string())?;
+        let last_name = format!("seg_{}", segs - 1);
+        let last_seg = rig
+            .link_id(&last_name)
+            .ok_or_else(|| format!("missing link '{last_name}'"))?;
         rig.add_contact_exclude(last_seg, b_id);
         rig.equalities.push(EqualityConstraint2D::PinConnect {
             name: "pin_end".into(),
@@ -149,8 +159,12 @@ pub fn build_chest_prop_2d(name: impl Into<String>) -> Result<Rig2D, String> {
         },
     ];
     let mut rig = bind_rigid_2d(name, Some("chest_base"), &parts, 80.0, Vec2::new(0.0, -9.81), Some(0.0), 100.0)?;
-    let base = rig.link_id("chest_base").unwrap();
-    let lid = rig.link_id("chest_lid").unwrap();
+    let base = rig
+        .link_id("chest_base")
+        .ok_or_else(|| "missing link 'chest_base'".to_string())?;
+    let lid = rig
+        .link_id("chest_lid")
+        .ok_or_else(|| "missing link 'chest_lid'".to_string())?;
     rig.add_joint_world(
         "j_lid",
         base,
@@ -222,9 +236,15 @@ pub fn build_sign_prop_2d(name: impl Into<String>) -> Result<Rig2D, String> {
         },
     ];
     let mut rig = bind_rigid_2d(name, Some("bracket"), &parts, 55.0, Vec2::new(0.0, -9.81), None, 100.0)?;
-    let br = rig.link_id("bracket").unwrap();
-    let ch = rig.link_id("chain").unwrap();
-    let sb = rig.link_id("sign_board").unwrap();
+    let br = rig
+        .link_id("bracket")
+        .ok_or_else(|| "missing link 'bracket'".to_string())?;
+    let ch = rig
+        .link_id("chain")
+        .ok_or_else(|| "missing link 'chain'".to_string())?;
+    let sb = rig
+        .link_id("sign_board")
+        .ok_or_else(|| "missing link 'sign_board'".to_string())?;
     rig.add_joint_world("j_top", br, ch, JointKind2D::Revolute { range: None }, Vec2::new(0.0, 1.165), Vec2::X, 0.0);
     rig.add_joint_world("j_board", ch, sb, JointKind2D::Revolute { range: None }, Vec2::new(0.0, 0.885), Vec2::X, 0.0);
     rig.add_contact_exclude(br, ch);

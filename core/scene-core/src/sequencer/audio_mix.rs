@@ -1131,7 +1131,8 @@ pub fn text_strips_from_words(
     let mut strips = Vec::new();
     for (ci, group) in cues.iter().enumerate() {
         let start_f = (words[group[0]].start * fps).round() as i32;
-        let end_f = ((words[*group.last().unwrap()].end * fps).round() as i32 - 1).max(start_f);
+        let last_idx = group.last().copied().unwrap_or(group[0]);
+        let end_f = ((words[last_idx].end * fps).round() as i32 - 1).max(start_f);
         let mut strip = Strip::new(
             format!("{id_prefix}_{ci}"),
             format!("{id_prefix} cue {}", ci + 1),
