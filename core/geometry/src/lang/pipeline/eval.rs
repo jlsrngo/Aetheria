@@ -720,10 +720,44 @@ impl<'a> Parser<'a> {
                 if let Some(v) = kw.get("ear_size") {
                     p.ear_size = v.as_num(&ctx)?;
                 }
+                if let Some(v) = kw.get("smile") {
+                    p.smile = v.as_num(&ctx)?;
+                }
+                if let Some(v) = kw.get("eyes_closed") {
+                    p.eyes_closed = v.as_num(&ctx)?;
+                }
+                if let Some(v) = kw.get("chin_square") {
+                    p.chin_square = v.as_num(&ctx)?;
+                }
+                if let Some(v) = kw.get("cheek_hollow") {
+                    p.cheek_hollow = v.as_num(&ctx)?;
+                }
                 if let Some(v) = kw.get("subsurf") {
                     p.subsurf_levels = whole_count(v.as_num(&ctx)?, &ctx)?.min(2);
                 }
                 crate::core::primitives::make_head_base_mesh(&p, op_id)?
+            }
+            "head_hair" => {
+                let target = pos
+                    .first()
+                    .or_else(|| kw.get("head"))
+                    .ok_or_else(|| format!("{ctx}: head_hair requires head mesh argument"))?
+                    .as_mesh(&ctx)?;
+                let part = kw
+                    .get("part")
+                    .or_else(|| pos.get(1))
+                    .map(|v| v.as_num(&ctx))
+                    .transpose()?
+                    .unwrap_or(0.35);
+                crate::core::primitives::make_head_hair_strands(&target, part, op_id)?
+            }
+            "head_brows" => {
+                let target = pos
+                    .first()
+                    .or_else(|| kw.get("head"))
+                    .ok_or_else(|| format!("{ctx}: head_brows requires head mesh argument"))?
+                    .as_mesh(&ctx)?;
+                crate::core::primitives::make_head_brows(&target, op_id)?
             }
             "human_base_mesh" | "human" => {
                 let mut p = crate::core::primitives::HumanBaseMeshParams::default();

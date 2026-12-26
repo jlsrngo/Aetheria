@@ -20,6 +20,10 @@ pub struct HeadBaseMeshParams {
     pub mouth_width: f64,
     pub neck_width: f64,
     pub ear_size: f64,
+    pub smile: f64,
+    pub eyes_closed: f64,
+    pub chin_square: f64,
+    pub cheek_hollow: f64,
     pub subsurf_levels: usize,
 }
 
@@ -40,6 +44,10 @@ impl Default for HeadBaseMeshParams {
             mouth_width: 1.0,
             neck_width: 1.0,
             ear_size: 1.0,
+            smile: 0.0,
+            eyes_closed: 0.0,
+            chin_square: 0.0,
+            cheek_hollow: 0.0,
             subsurf_levels: 1,
         }
     }
@@ -119,6 +127,45 @@ fn apply_morphs(mut p: Vec3, params: &HeadBaseMeshParams) -> Vec3 {
         let w_ear = gauss3(sym, Vec3::new(0.082, -0.045, 0.156), Vec3::new(0.024, 0.028, 0.034));
         p.x += sx * ear_d * 0.016 * w_ear;
         p.z += (p.z - 0.156) * ear_d * 0.35 * w_ear;
+    }
+
+    if params.smile.abs() > 1e-6 {
+        let sm = params.smile;
+        let w_corner = gauss3(sym, Vec3::new(0.030, -0.140, 0.098), Vec3::new(0.018, 0.022, 0.014));
+        p.x += sx * sm * 0.012 * w_corner;
+        p.z += sm * 0.0085 * w_corner;
+        p.y += sm * 0.0055 * w_corner;
+
+        let w_cheek = gauss3(sym, Vec3::new(0.042, -0.128, 0.130), Vec3::new(0.026, 0.026, 0.022));
+        p.z += sm * 0.007 * w_cheek;
+        p.y -= sm * 0.006 * w_cheek;
+        p.x += sx * sm * 0.005 * w_cheek;
+
+        let w_fold = gauss3(sym, Vec3::new(0.028, -0.142, 0.114), Vec3::new(0.010, 0.018, 0.016));
+        p.y += sm * 0.0038 * w_fold;
+    }
+
+    if params.eyes_closed.abs() > 1e-6 {
+        let ec = params.eyes_closed.clamp(0.0, 1.0);
+        let w_lid = gauss3(sym, Vec3::new(0.032, -0.134, 0.165), Vec3::new(0.016, 0.020, 0.009));
+        p.z -= ec * 0.0055 * w_lid;
+        p.y -= ec * 0.0028 * w_lid;
+    }
+
+    if params.chin_square.abs() > 1e-6 {
+        let cs = params.chin_square;
+        let w_cs = gauss3(sym, Vec3::new(0.022, -0.132, 0.072), Vec3::new(0.020, 0.026, 0.018));
+        p.x += sx * cs * 0.011 * w_cs;
+        p.y -= cs * 0.006 * w_cs;
+        let w_mid = gauss3(sym, Vec3::new(0.0, -0.146, 0.068), Vec3::new(0.020, 0.022, 0.014));
+        p.z -= cs * 0.0035 * w_mid;
+    }
+
+    if params.cheek_hollow.abs() > 1e-6 {
+        let ch = params.cheek_hollow;
+        let w_ch = gauss3(sym, Vec3::new(0.052, -0.112, 0.114), Vec3::new(0.020, 0.026, 0.018));
+        p.x -= sx * ch * 0.0075 * w_ch;
+        p.y += ch * 0.0045 * w_ch;
     }
 
     p * params.scale

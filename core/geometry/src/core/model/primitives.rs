@@ -8,6 +8,7 @@ use std::f64::consts::PI;
 pub mod basic;
 pub mod extra;
 pub mod head_base_mesh;
+pub mod head_hair;
 pub mod human_base_mesh;
 pub mod loft_refine;
 pub mod nurbs_patch;
@@ -24,6 +25,7 @@ pub use basic::{
 };
 pub use extra::{make_monkey, make_quadsphere};
 pub use head_base_mesh::{make_head_base_mesh, HeadBaseMeshParams};
+pub use head_hair::{make_head_brows, make_head_hair_strands};
 pub use human_base_mesh::{make_human_base_mesh, HumanBaseMeshParams};
 pub use nurbs_patch::{make_nurbs_patch, make_nurbs_patch_ex, NurbsPatchOptions};
 pub use sheet::{make_sheet, make_sheet_smooth, make_sheet_with_budget};
