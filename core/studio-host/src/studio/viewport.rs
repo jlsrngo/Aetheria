@@ -637,7 +637,7 @@ fn build_viewport_npr_v3_settings(mode: ViewportRenderMode) -> Option<NprV3Setti
             outline_width_scale: Some(0.0),
             rim_strength: Some(0.0),
             shade_steps: 0,
-            ssao_strength: 0.85,
+            ssao_strength: 0.25,
             ibl_sky_tint: [0.85, 0.88, 0.94],
             ibl_intensity: 0.16,
             sss_strength: 0.35,
@@ -651,7 +651,7 @@ fn build_viewport_npr_v3_settings(mode: ViewportRenderMode) -> Option<NprV3Setti
             outline_width_scale: Some(0.0),
             rim_strength: Some(0.0),
             shade_steps: 0,
-            ssao_strength: 1.0,
+            ssao_strength: 0.25,
             ibl_sky_tint: [0.92, 0.88, 0.84],
             ibl_intensity: 0.14,
             sss_strength: 0.0,
@@ -1189,7 +1189,7 @@ mod tests {
         assert_eq!(cfg_pbr.outline_width_px, 0.0);
         assert_eq!(cfg_pbr.shade_steps, 0);
         assert!(cfg_pbr.sss_strength > 0.0);
-        assert!(cfg_pbr.ssao_strength > 0.5);
+        assert!(cfg_pbr.ssao_strength > 0.15 && cfg_pbr.ssao_strength <= 0.35);
 
         let (p_clay, m_clay) = parse_profile(Some("clay"));
         assert_eq!(p_clay, RenderProfile::NprV3);
@@ -1198,7 +1198,7 @@ mod tests {
         assert_eq!(cfg_clay.outline_width_px, 0.0);
         assert_eq!(cfg_clay.shade_steps, 0);
         assert_eq!(cfg_clay.sss_strength, 0.0);
-        assert!(cfg_clay.ssao_strength > 0.5);
+        assert!(cfg_clay.ssao_strength > 0.15 && cfg_clay.ssao_strength <= 0.35);
 
         let (p_def, m_def) = parse_profile(None);
         assert_eq!(p_def, RenderProfile::NprV2);
