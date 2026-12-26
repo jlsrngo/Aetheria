@@ -62,7 +62,7 @@ fn g9_forma_scene_sandbox_blocks_fs_import_size_and_triangle_abuse() {
     let err_tri = sess_tri
         .eval_script(
             Dialect::Pipe,
-            "s = sphere(1, 32) | subsurf(levels=4)",
+            "s = sphere(1, 36) | subsurf(levels=4)",
             false,
         )
         .unwrap_err();

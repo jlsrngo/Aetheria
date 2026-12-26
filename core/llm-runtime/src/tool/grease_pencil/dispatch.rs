@@ -1257,7 +1257,7 @@ mod m8_tests {
             &ws,
             &json!({
                 "action": "lineart_mesh",
-                "formaScript": "s = sphere(1, 32) | subsurf(levels=4)",
+                "formaScript": "s = sphere(1, 36) | subsurf(levels=4)",
                 "cameraEye": [4.0, 4.0, 4.0]
             }),
         );
