@@ -303,6 +303,23 @@ pub fn make_head_hair_groom(
         }
     }
 
+    let nape_count = 14usize;
+    for ni in 0..nape_count {
+        let u = -1.0 + 2.0 * (ni as f64) / ((nape_count - 1).max(1) as f64);
+        let a = u * 1.18;
+        let mut pts = Vec::with_capacity(8);
+        for k in 0..8 {
+            let t = (k as f64) / 7.0;
+            let px = frame.cx + a.sin() * r_x * (0.96 - 0.08 * t);
+            let py = y_mid + a.cos() * r_y * (1.06 - 0.14 * t);
+            let pz = frame.z_min + frame.height * (0.80 - 0.34 * t);
+            let lift = (0.0040 * scale) + vol * 0.35 * (t * PI).sin();
+            let (snapped, nrm) = snap_to_head(head, &normals, Vec3::new(px, py, pz), lift);
+            pts.push((snapped, nrm));
+        }
+        add_fluted_clump(&mut out, &pts, 0.0095 * scale, 0.0038 * scale, flutes.min(5), params.groove_depth, op_id);
+    }
+
     if params.hero_lock == HeroLockStyle::SCurl {
         let anchor_raw = Vec3::new(
             frame.cx - frame.half_w * 0.22,

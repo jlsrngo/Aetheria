@@ -778,6 +778,14 @@ impl<'a> Parser<'a> {
                     .as_mesh(&ctx)?;
                 crate::core::primitives::make_head_brows(&target, op_id)?
             }
+            "head_eyes" => {
+                let target = pos
+                    .first()
+                    .or_else(|| kw.get("head"))
+                    .ok_or_else(|| format!("{ctx}: head_eyes requires head mesh argument"))?
+                    .as_mesh(&ctx)?;
+                crate::core::primitives::make_head_eyes(&target, op_id)?
+            }
             "head_hair_groom" => {
                 let target = pos
                     .first()

@@ -288,6 +288,38 @@ pub fn make_head_hair_cc0_short(head: &PolyMesh, subsurf_levels: usize, op_id: u
     Ok(out)
 }
 
+pub fn make_head_eyes(head: &PolyMesh, op_id: u32) -> Result<PolyMesh, String> {
+    if head.verts.is_empty() {
+        return Err("head_eyes requires non-empty head mesh".into());
+    }
+    let frame = crate::core::primitives::head_zones::HeadZoneFrame::from_mesh(head);
+    let scale = (frame.height / 0.284).max(0.1);
+    let eye_r = 0.0126 * scale;
+    let eye_x = frame.half_w * 0.335;
+    let eye_y = frame.y_front + frame.depth * 0.205;
+    let eye_z = frame.z_min + frame.height * 0.655;
+    let mut out = PolyMesh::new();
+    for side in [-1.0_f64, 1.0_f64] {
+        let mut s = crate::core::primitives::make_sphere(eye_r, 20, 14, op_id);
+        for v in &mut s.verts {
+            v.x += frame.cx + side * eye_x;
+            v.y += eye_y;
+            v.z += eye_z;
+        }
+        let base = out.verts.len();
+        out.verts.extend(s.verts);
+        for mut f in s.faces {
+            for vi in &mut f.verts {
+                *vi += base;
+            }
+            out.faces.push(f);
+        }
+    }
+    out.smooth_angle_deg = Some(85.0);
+    out.weighted_normals = true;
+    Ok(out)
+}
+
 pub fn make_head_brows(head: &PolyMesh, op_id: u32) -> Result<PolyMesh, String> {
     if head.verts.is_empty() {
         return Err("head_brows requires non-empty head mesh".into());
