@@ -778,6 +778,43 @@ impl<'a> Parser<'a> {
                     .as_mesh(&ctx)?;
                 crate::core::primitives::make_head_brows(&target, op_id)?
             }
+            "head_sculpt" => {
+                let target = pos
+                    .first()
+                    .or_else(|| kw.get("head"))
+                    .ok_or_else(|| format!("{ctx}: head_sculpt requires head mesh argument"))?
+                    .as_mesh(&ctx)?;
+                let op_s = kw
+                    .get("op")
+                    .or_else(|| pos.get(1))
+                    .map(|v| v.as_str(&ctx))
+                    .transpose()?
+                    .unwrap_or_else(|| "inflate".into());
+                let zone_s = kw
+                    .get("zone")
+                    .or_else(|| pos.get(2))
+                    .map(|v| v.as_str(&ctx))
+                    .transpose()?
+                    .unwrap_or_else(|| "brow_ridge".into());
+                let amount = kw
+                    .get("amount")
+                    .or_else(|| pos.get(3))
+                    .map(|v| v.as_num(&ctx))
+                    .transpose()?
+                    .unwrap_or(0.004);
+                let sharpness = kw
+                    .get("sharpness")
+                    .map(|v| v.as_num(&ctx))
+                    .transpose()?
+                    .unwrap_or(1.0);
+                let layer = crate::core::primitives::HeadSculptLayer {
+                    op: crate::core::primitives::HeadSculptOp::parse(&op_s)?,
+                    zone: crate::core::primitives::HeadZone::parse(&zone_s)?,
+                    amount,
+                    sharpness,
+                };
+                crate::core::primitives::apply_head_sculpt_layer(&target, &layer, op_id)?
+            }
             "human_base_mesh" | "human" => {
                 let mut p = crate::core::primitives::HumanBaseMeshParams::default();
                 p.height = get_num_any(0, &["height", "h"], Some(1.70))?;
