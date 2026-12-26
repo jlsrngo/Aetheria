@@ -14,6 +14,10 @@ pub struct VColorParams {
     pub steps: u32,
     pub ao: f32,
     pub multiply: bool,
+    pub at: Option<Vec3>,
+    pub radius: Option<Vec3>,
+    pub strength: f32,
+    pub mirror_x: bool,
 }
 
 impl Default for VColorParams {
@@ -30,8 +34,32 @@ impl Default for VColorParams {
             steps: 0,
             ao: 0.0,
             multiply: false,
+            at: None,
+            radius: None,
+            strength: 1.0,
+            mirror_x: false,
         }
     }
+}
+
+fn brush_weight(p: Vec3, center: Vec3, rad: Vec3, mirror_x: bool, strength: f32) -> f32 {
+    let eval_d = |c: Vec3| -> f64 {
+        let dx = (p.x - c.x) / rad.x;
+        let dy = (p.y - c.y) / rad.y;
+        let dz = (p.z - c.z) / rad.z;
+        (dx * dx + dy * dy + dz * dz).sqrt()
+    };
+    let d = if mirror_x && center.x.abs() > 1e-9 {
+        let mirrored = Vec3::new(-center.x, center.y, center.z);
+        eval_d(center).min(eval_d(mirrored))
+    } else {
+        eval_d(center)
+    };
+    if d >= 1.0 {
+        return 0.0;
+    }
+    let t = (1.0 - d * d) as f32;
+    (t * t * strength).clamp(0.0, 1.0)
 }
 
 pub fn op_vcolor(mesh: &PolyMesh, params: &VColorParams) -> Result<PolyMesh, String> {
@@ -43,6 +71,9 @@ pub fn op_vcolor(mesh: &PolyMesh, params: &VColorParams) -> Result<PolyMesh, Str
     }
     if !params.ao.is_finite() || !(0.0..=1.0).contains(&params.ao) {
         return Err(format!("vcolor: ao must be in [0, 1] (got {})", params.ao));
+    }
+    if !params.strength.is_finite() || !(0.0..=1.0).contains(&params.strength) {
+        return Err(format!("vcolor: strength must be in [0, 1] (got {})", params.strength));
     }
     if params.steps == 1 {
         return Err("vcolor: steps must be 0 (smooth) or >= 2 (toon bands)".into());
@@ -75,6 +106,25 @@ pub fn op_vcolor(mesh: &PolyMesh, params: &VColorParams) -> Result<PolyMesh, Str
         (bb.min.z, (bb.max.z - bb.min.z).max(1e-9))
     } else {
         (0.0, 1.0)
+    };
+
+    let brush_rad = if params.at.is_some() {
+        let raw = params.radius.unwrap_or_else(|| {
+            let r = (bb.size().len() * 0.15).max(1e-4);
+            Vec3::new(r, r, r)
+        });
+        if !raw.x.is_finite()
+            || !raw.y.is_finite()
+            || !raw.z.is_finite()
+            || raw.x <= 1e-9
+            || raw.y <= 1e-9
+            || raw.z <= 1e-9
+        {
+            return Err("vcolor: radius components must be finite and > 0".into());
+        }
+        Some(raw)
+    } else {
+        None
     };
 
     let selected: Vec<bool> = match &params.selector {
@@ -172,7 +222,24 @@ pub fn op_vcolor(mesh: &PolyMesh, params: &VColorParams) -> Result<PolyMesh, Str
                 }
             }
 
-            if params.multiply && has_prev {
+            if let (Some(center), Some(rad)) = (params.at, brush_rad) {
+                let w = brush_weight(p, center, rad, params.mirror_x, params.strength);
+                let base = if has_prev {
+                    prev_colors[ci]
+                } else {
+                    [1.0, 1.0, 1.0, 1.0]
+                };
+                if params.multiply {
+                    for k in 0..4 {
+                        let target = base[k] * rgba[k];
+                        rgba[k] = base[k] + (target - base[k]) * w;
+                    }
+                } else {
+                    for k in 0..4 {
+                        rgba[k] = base[k] + (rgba[k] - base[k]) * w;
+                    }
+                }
+            } else if params.multiply && has_prev {
                 let pc = prev_colors[ci];
                 for (ch, &p_c) in rgba.iter_mut().zip(&pc) {
                     *ch *= p_c;
@@ -188,5 +255,54 @@ pub fn op_vcolor(mesh: &PolyMesh, params: &VColorParams) -> Result<PolyMesh, Str
     }
 
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn localized_vcolor_airbrush_and_mirror_x_blends_smoothly() {
+        let base = crate::core::primitives::make_sphere(1.0, 16, 12, 1);
+        let painted = op_vcolor(
+            &base,
+            &VColorParams {
+                color: Some([1.0, 1.0, 1.0, 1.0]),
+                ..Default::default()
+            },
+        )
+        .expect("base vcolor should succeed");
+        let blushed = op_vcolor(
+            &painted,
+            &VColorParams {
+                color: Some([0.8, 0.2, 0.2, 1.0]),
+                at: Some(Vec3::new(0.8, 0.0, 0.0)),
+                radius: Some(Vec3::new(0.5, 0.5, 0.5)),
+                strength: 0.5,
+                mirror_x: true,
+                ..Default::default()
+            },
+        )
+        .expect("localized mirror_x vcolor should succeed");
+
+        let mut left_tinted = false;
+        let mut right_tinted = false;
+        let mut top_untouched = false;
+        for f in &blushed.faces {
+            for (&vi, &col) in f.verts.iter().zip(&f.colors) {
+                let p = blushed.verts[vi];
+                if p.x > 0.85 && p.y.abs() < 0.25 && p.z.abs() < 0.25 && col[1] < 0.85 {
+                    right_tinted = true;
+                }
+                if p.x < -0.85 && p.y.abs() < 0.25 && p.z.abs() < 0.25 && col[1] < 0.85 {
+                    left_tinted = true;
+                }
+                if p.z > 0.9 && (col[1] - 1.0).abs() < 1e-4 {
+                    top_untouched = true;
+                }
+            }
+        }
+        assert!(right_tinted && left_tinted && top_untouched);
+    }
 }
 

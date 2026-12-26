@@ -420,6 +420,28 @@ pub fn make_loft_ext_with_budget(
     op_id: u32,
     max_faces_per_part: usize,
 ) -> Result<(PolyMesh, Option<String>), String> {
+    make_loft_inner(sections, segs, thickness, align, op_id, max_faces_per_part, true)
+}
+
+pub fn make_loft_exact(
+    sections: &[(f64, Vec<(f64, f64)>)],
+    segs: usize,
+    thickness: f64,
+    align: bool,
+    op_id: u32,
+) -> Result<PolyMesh, String> {
+    make_loft_inner(sections, segs, thickness, align, op_id, 200_000, false).map(|(m, _)| m)
+}
+
+fn make_loft_inner(
+    sections: &[(f64, Vec<(f64, f64)>)],
+    segs: usize,
+    thickness: f64,
+    align: bool,
+    op_id: u32,
+    max_faces_per_part: usize,
+    refine: bool,
+) -> Result<(PolyMesh, Option<String>), String> {
     if sections.len() < 2 {
         return Err("loft requires at least 2 (z, profile) sections".into());
     }
@@ -452,8 +474,13 @@ pub fn make_loft_ext_with_budget(
         rings_2d.push((*z, resampled));
     }
 
-    let (refined, warning) = refine_loft_rings(&rings_2d, max_faces_per_part, thickness > 1e-9);
-    rings_2d = refined;
+    let warning = if refine {
+        let (refined, w) = refine_loft_rings(&rings_2d, max_faces_per_part, thickness > 1e-9);
+        rings_2d = refined;
+        w
+    } else {
+        None
+    };
 
     if thickness > 1e-9 {
         let n_rings = rings_2d.len();

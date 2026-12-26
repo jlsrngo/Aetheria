@@ -166,7 +166,6 @@ pub(super) fn refine_loft_rings(
         u[s + 1] = u[s] + avg_len.max((z[s + 1] - z[s]).abs()).max(1e-9);
     }
 
-    let mz = pchip_slopes(&u, &z);
     let mut mx = vec![vec![0.0; k]; segs];
     let mut my = vec![vec![0.0; k]; segs];
     for i in 0..segs {
@@ -184,7 +183,7 @@ pub(super) fn refine_loft_rings(
                 [
                     eval_hermite(u[s], u[s + 1], rings[s].1[i].0, rings[s + 1].1[i].0, mx[i][s], mx[i][s + 1], t),
                     eval_hermite(u[s], u[s + 1], rings[s].1[i].1, rings[s + 1].1[i].1, my[i][s], my[i][s + 1], t),
-                    eval_hermite(u[s], u[s + 1], z[s], z[s + 1], mz[s], mz[s + 1], t),
+                    z[s] + (z[s + 1] - z[s]) * t,
                 ]
             };
             let pts: Vec<[f64; 3]> = (0..=6).map(|j| sample_pt(j as f64 / 6.0)).collect();
@@ -269,7 +268,7 @@ pub(super) fn refine_loft_rings(
 
             for step in 1..n_sub {
                 let t = (step as f64) / (n_sub as f64);
-                let zt = eval_hermite(u[s], u[s + 1], z[s], z[s + 1], mz[s], mz[s + 1], t);
+                let zt = z[s] + (z[s + 1] - z[s]) * t;
                 let mut ring_t = Vec::with_capacity(segs);
                 for i in 0..segs {
                     let xt = eval_hermite(
@@ -514,4 +513,35 @@ pub(super) fn refine_sheet_grid(
 
     (out, warning)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::refine_loft_rings;
+
+    #[test]
+    fn refine_loft_rings_preserves_monotonic_z_across_steep_profile_jumps() {
+        let ring = |r: f64| -> Vec<(f64, f64)> {
+            (0..12)
+                .map(|i| {
+                    let a = std::f64::consts::TAU * (i as f64) / 12.0;
+                    (r * a.cos(), r * a.sin())
+                })
+                .collect()
+        };
+        let rings = vec![
+            (0.110, ring(0.08)),
+            (0.112, ring(0.08)),
+            (0.114, ring(0.064)),
+            (0.116, ring(0.064)),
+            (0.118, ring(0.08)),
+            (0.120, ring(0.08)),
+        ];
+        let (refined, _) = refine_loft_rings(&rings, 50_000, false);
+        assert!(refined.len() > rings.len());
+        for w in refined.windows(2) {
+            assert!(w[1].0 > w[0].0, "non-monotone refined z: {} <= {}", w[1].0, w[0].0);
+        }
+    }
+}
+
 

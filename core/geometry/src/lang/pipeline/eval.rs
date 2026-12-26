@@ -826,11 +826,12 @@ impl<'a> Parser<'a> {
                     .map(|v| v.as_bool(&ctx))
                     .transpose()?
                     .unwrap_or(false);
+                let explicit_v_segs = kw
+                    .get("v_segs")
+                    .map(|v| v.as_num(&ctx))
+                    .transpose()?;
                 let v_segs = whole_count(
-                    kw.get("v_segs")
-                        .map(|v| v.as_num(&ctx))
-                        .transpose()?
-                        .unwrap_or(if smooth { 4.0 } else { 1.0 }),
+                    explicit_v_segs.unwrap_or(if smooth { 4.0 } else { 1.0 }),
                     &ctx,
                 )?;
                 warn_if_clamped(self.scene, "loft", "segs", segs, 8, 128);
@@ -839,6 +840,15 @@ impl<'a> Parser<'a> {
                         &sections,
                         segs,
                         v_segs.max(2),
+                        thickness,
+                        align,
+                        op_id,
+                    )
+                    .map_err(|e| format!("{ctx}: {e}"))?
+                } else if explicit_v_segs.is_some() && v_segs == 1 {
+                    crate::core::primitives::make_loft_exact(
+                        &sections,
+                        segs,
                         thickness,
                         align,
                         op_id,
