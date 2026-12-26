@@ -6,10 +6,7 @@
 
 ## 1. Purpose
 
-`core/render-gpu` is Aetheria’s sole GPU rendering engine (`wgpu` + WGSL). It is a **pure leaf GPU execution crate** that accepts render-ready `MeshData`, baked textures, `Camera3D`, and `NprV3Settings` and produces final RGBA frames across Aetheria’s target visual styles:
-1. **Priority #1:** Smooth Anime Film (Genshin-grade cel/toon shading, clean outlines, hair specular, soft rim lighting).
-2. **Priority #2:** Stylized 3D.
-3. **Priority #3:** Semi-Realistic PBR.
+`core/render-gpu` is Aetheria’s sole GPU rendering engine (`wgpu` + WGSL). It is a **pure leaf GPU execution crate** that accepts render-ready `MeshData`, baked textures, `Camera3D`, and `NprV3Settings` and produces final RGBA frames across any requested visual style (PBR, semi-realistic, stylized 3D, or NPR/cel-shaded) without a hardcoded default style priority.
 
 For offline CPU ground-truth rendering and visual oracle comparison, `core/render-cpu` (OpenPBR) is invoked via `core/scene-core/src/bridges/jolteon_bridge.rs`.
 

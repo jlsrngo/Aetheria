@@ -8,8 +8,8 @@ use crate::core::mesh::PolyMesh;
 use crate::core::scene::SceneTransaction;
 use crate::core::{MeshFeatures, Scene};
 
-pub const MAX_FORMA_SCRIPT_BYTES: usize = 65_536;
-pub const MAX_GENERATED_TRIS: usize = 65_536;
+pub const MAX_FORMA_SCRIPT_BYTES: usize = 262_144;
+pub const MAX_GENERATED_TRIS: usize = 200_000;
 
 pub fn new_sandboxed_forma_scene() -> Scene {
     let mut scene = Scene::new();
@@ -26,7 +26,7 @@ pub fn eval_sandboxed_script(
 ) -> Result<EvalCritiqueResult, String> {
     if code.len() > MAX_FORMA_SCRIPT_BYTES {
         return Err(format!(
-            "[CHECK] Forma script ({} bytes) exceeds 64 KiB sandbox limit ({MAX_FORMA_SCRIPT_BYTES} bytes)",
+            "[CHECK] Forma script ({} bytes) exceeds 256 KiB sandbox limit ({MAX_FORMA_SCRIPT_BYTES} bytes)",
             code.len()
         ));
     }

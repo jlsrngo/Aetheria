@@ -54,7 +54,7 @@ General rules for AI agents (and humans) working in this repository (**Windows-f
 * **Material (MANDATORY):** [`docs/MATERIAL.md`](docs/MATERIAL.md)
   - `core/material` + `grammar/aetheria_material.gbnf` form the Material & Texture Synthesis Kernel (Material IR DAG, 3D geometry-aware baker using `geometry::core::surface_signals`, object-noun-free JSON presets, and transactional selectors).
 * **Render (MANDATORY):** [`docs/RENDER.md`](docs/RENDER.md)
-  - `core/render-gpu` is the sole pure-leaf GPU renderer (`wgpu` + WGSL, zero internal domain-kernel dependencies; priority #1 **Smooth Anime Film akin to Genshin**, followed by Stylized 3D & Semi-Realistic) — forbidden to add a second renderer or compute physics/geometry/rigging inside the renderer.
+  - `core/render-gpu` is the sole pure-leaf GPU renderer (`wgpu` + WGSL, zero internal domain-kernel dependencies) — forbidden to add a second renderer or compute physics/geometry/rigging inside the renderer.
 * **Studio, Agent Runtime & Audio/Export (MANDATORY):** [`docs/STUDIO.md`](docs/STUDIO.md)
   - Studio (`ui/` + `core/studio-host/src/studio/`) is the authoring/production environment; `core/audio/` owns TTS/SFX audio; `core/scene-core/src/video_export.rs` owns native FFmpeg MP4/AAC export; `core/llm-runtime/src/{session,tool,mcp}/` own the Agent Runtime. Studio must never become a parallel domain kernel or reintroduce retired 2D HTML/Chrome-CDP/document-sidecar paths.
 

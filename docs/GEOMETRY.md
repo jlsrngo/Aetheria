@@ -6,7 +6,7 @@
 
 ## 1. Purpose
 
-`core/geometry` (incorporating the Forma/Sculta polyhedral kernel) is Aetheria’s sole authoritative geometry subsystem. It owns the representation, construction, modification, surface analysis, non-destructive modifier stacks, stylized stroke FX, and validation of all 3D geometric data.
+`core/geometry` (incorporating the Forma/Sculta polyhedral kernel) is Aetheria’s sole authoritative geometry subsystem. It owns the representation, construction, modification, surface analysis, non-destructive modifier stacks, 2D-in-3D stroke FX, and validation of all 3D geometric data.
 
 `core/geometry` is a pure-CPU domain kernel, not the semantic planner that decides what an object means (`Construction` in `core/scene-core`) and not the application orchestrator (`core/studio-host` / `core/llm-runtime`).
 
@@ -15,7 +15,7 @@
 `core/geometry` is the sole authoritative owner within Aetheria for:
 - geometric representations (`PolyMesh`) and geometry-level attributes;
 - primitive, organic, loft, sweep, revolve, NURBS/surface, Boolean, SDF, and declarative sculpting operations (`core/geometry/src/core/`);
-- non-destructive procedural modifier stacks (`core/geometry/src/modifiers/`) and stylized anime 2D-in-3D stroke FX (`core/geometry/src/stroke_fx/`);
+- non-destructive procedural modifier stacks (`core/geometry/src/modifiers/`) and 2D-in-3D stroke FX (`core/geometry/src/stroke_fx/`);
 - topology-aware modification, bevel/extrude/inset/shell/subdivision, and deformation;
 - geometry surface signals (curvature, thickness, AO, geodesic/UV signals) and spatial BVH queries;
 - transactional script evaluation (**Forma-Pipe** / **Forma-Lang** / `core/geometry/src/lang/` / `grammar/forma_pipe.gbnf`);

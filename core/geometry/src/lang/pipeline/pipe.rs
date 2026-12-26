@@ -1416,6 +1416,21 @@ impl<'a> Parser<'a> {
                 if let Some(mv) = kw.get("multiply") {
                     params.multiply = mv.as_bool(&ctx)?;
                 }
+                if let Some(av) = kw.get("at").or_else(|| kw.get("center")) {
+                    params.at = Some(av.as_vec3(&ctx)?);
+                }
+                if let Some(rv) = kw.get("radius").or_else(|| kw.get("r")) {
+                    params.radius = Some(match rv {
+                        Val::Num(n) => Vec3::new(*n, *n, *n),
+                        _ => rv.as_vec3(&ctx)?,
+                    });
+                }
+                if let Some(sv) = kw.get("strength").or_else(|| kw.get("factor")) {
+                    params.strength = sv.as_num(&ctx)? as f32;
+                }
+                if let Some(mx) = kw.get("mirror_x") {
+                    params.mirror_x = mx.as_bool(&ctx)?;
+                }
                 crate::core::ops::op_vcolor(&mesh, &params).map_err(|e| format!("{ctx}: {e}"))
             }
             "remesh" => {
@@ -1751,6 +1766,11 @@ impl<'a> Parser<'a> {
                     .map(|v| v.as_num(&ctx))
                     .transpose()?
                     .unwrap_or(0.0);
+                let mirror_x = kw
+                    .get("mirror_x")
+                    .map(|v| v.as_bool(&ctx))
+                    .transpose()?
+                    .unwrap_or(false);
                 let params = crate::core::deform::SculptParams {
                     falloff,
                     mask: None,
@@ -1762,10 +1782,28 @@ impl<'a> Parser<'a> {
                     crease_pinch_factor,
                     ..Default::default()
                 };
-                crate::core::deform::deform_sculpt_ex(
-                    &mesh, sm, center, radius, strength, dir, subdivs, params, op_id,
+                let first = crate::core::deform::deform_sculpt_ex(
+                    &mesh,
+                    sm,
+                    center,
+                    radius,
+                    strength,
+                    dir,
+                    subdivs,
+                    params.clone(),
+                    op_id,
                 )
-                .map_err(|e| format!("{ctx}: {e}"))
+                .map_err(|e| format!("{ctx}: {e}"))?;
+                if mirror_x && center.x.abs() > 1e-6 {
+                    let m_center = Vec3::new(-center.x, center.y, center.z);
+                    let m_dir = Vec3::new(-dir.x, dir.y, dir.z);
+                    crate::core::deform::deform_sculpt_ex(
+                        &first, sm, m_center, radius, strength, m_dir, 0, params, op_id,
+                    )
+                    .map_err(|e| format!("{ctx}: {e}"))
+                } else {
+                    Ok(first)
+                }
             }
             "extract_face_set" => {
                 let ids = kw

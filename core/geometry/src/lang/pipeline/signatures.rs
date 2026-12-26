@@ -533,7 +533,7 @@ pub(crate) fn allowed_pipe_kwargs(op_name: &str) -> Option<&'static [&'static st
         "unwrap" | "uv" => &["angle", "margin"],
         "vcolor" | "bake_color" => &[
             "color", "low", "high", "axis", "sun", "shadow", "ambient", "steps", "ao", "faces",
-            "multiply",
+            "multiply", "at", "center", "radius", "r", "strength", "factor", "mirror_x",
         ],
         "remesh" => &["voxel_size", "size", "smooth"],
         "bisect" => &["normal", "offset", "clear_inner"],
@@ -551,7 +551,7 @@ pub(crate) fn allowed_pipe_kwargs(op_name: &str) -> Option<&'static [&'static st
         "sculpt" => &[
             "mode", "at", "center", "radius", "r", "strength", "factor", "dir", "subdivs",
             "falloff", "cavity", "cavity_automask", "cavity_invert", "pinch",
-            "crease_pinch_factor",
+            "crease_pinch_factor", "mirror_x",
         ],
         "extract_face_set" => &["id", "ids", "set_id"],
         "laplacian_deform" => &["anchors", "offsets", "targets", "iterations", "repeat"],

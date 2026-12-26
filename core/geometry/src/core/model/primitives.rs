@@ -30,8 +30,8 @@ pub use ttf_text::{
 };
 pub use thread_sweep::{make_sweep, make_thread, thread_ring_count};
 pub use tube_loft::{
-    make_arc_tube, make_extrude_2d, make_loft, make_loft_ext, make_loft_ext_with_budget,
-    make_loft_smooth, make_pipe, make_tube,
+    make_arc_tube, make_extrude_2d, make_loft, make_loft_exact, make_loft_ext,
+    make_loft_ext_with_budget, make_loft_smooth, make_pipe, make_tube,
 };
 pub(crate) use thread_sweep::add_sweep_rings;
 pub use thread_sweep::{THREAD_MAX_RINGS, THREAD_RINGS_PER_PITCH};
