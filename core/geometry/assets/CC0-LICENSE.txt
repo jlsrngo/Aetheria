@@ -1,0 +1,9 @@
+MakeHuman Base Mesh Assets - CC0 1.0 Universal
+
+Source: https://github.com/makehumancommunity/makehuman/blob/master/makehuman/data/3dobjs/base.obj
+Asset License: CC0 1.0 Universal (Public Domain Dedication)
+Reference: https://github.com/makehumancommunity/makehuman/blob/master/LICENSE.md (Section C: "The assets ... have been released under CC0 1.0 Universal.")
+
+Included assets (geometry only, group "body", zero MakeHuman AGPL source code):
+- cc0_head.obj: head/neck subset (y >= 5.65 decimeters, 4,387 verts, 4,358 quads)
+- cc0_human_body.obj: full human body (13,380 verts, 13,378 quads, Z-up meters, base at Z=0)

@@ -725,6 +725,32 @@ impl<'a> Parser<'a> {
                 }
                 crate::core::primitives::make_head_base_mesh(&p, op_id)?
             }
+            "human_base_mesh" | "human" => {
+                let mut p = crate::core::primitives::HumanBaseMeshParams::default();
+                p.height = get_num_any(0, &["height", "h"], Some(1.70))?;
+                if let Some(v) = kw.get("shoulder_width") {
+                    p.shoulder_width = v.as_num(&ctx)?;
+                }
+                if let Some(v) = kw.get("waist_width") {
+                    p.waist_width = v.as_num(&ctx)?;
+                }
+                if let Some(v) = kw.get("hip_width") {
+                    p.hip_width = v.as_num(&ctx)?;
+                }
+                if let Some(v) = kw.get("chest_depth") {
+                    p.chest_depth = v.as_num(&ctx)?;
+                }
+                if let Some(v) = kw.get("limb_thickness") {
+                    p.limb_thickness = v.as_num(&ctx)?;
+                }
+                if let Some(v) = kw.get("head_scale") {
+                    p.head_scale = v.as_num(&ctx)?;
+                }
+                if let Some(v) = kw.get("subsurf") {
+                    p.subsurf_levels = whole_count(v.as_num(&ctx)?, &ctx)?.min(2);
+                }
+                crate::core::primitives::make_human_base_mesh(&p, op_id)?
+            }
             "torus" => {
                 let maj = get_num_any(0, &["R", "major"], None)?;
                 let min = get_num_any(1, &["r", "minor"], None)?;
