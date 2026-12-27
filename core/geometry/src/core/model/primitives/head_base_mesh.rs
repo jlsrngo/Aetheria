@@ -261,6 +261,11 @@ pub fn trim_head_bust_base(mesh: &PolyMesh, cut_frac: f64, op_id: u32) -> Result
         true,
         op_id,
     )?;
+    for (fi, f) in trimmed.faces.iter().enumerate() {
+        if f.verts.len() >= 3 && f.verts.iter().all(|&vi| (trimmed.verts[vi].z - z_cut).abs() <= 1e-4) {
+            trimmed.sharp_faces.insert(fi);
+        }
+    }
     trimmed.vertex_normals.clear();
     trimmed.smooth_angle_deg = mesh.smooth_angle_deg.or(Some(85.0));
     trimmed.weighted_normals = true;

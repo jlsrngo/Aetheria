@@ -173,9 +173,9 @@ fn scalp_hair_weight(p: Vec3, n: Vec3, frame: &HeadZoneFrame) -> f64 {
     let base = HeadZone::Scalp.weight(p, n, frame);
     let back_nape = smoothstep_scalar(0.42, 0.64, sy) * smoothstep_scalar(0.40, 0.54, sz);
     let combined = base.max(back_nape * 0.90);
-    let ear_x = smoothstep_scalar(0.68, 0.78, ax);
-    let ear_z = smoothstep_scalar(0.40, 0.48, sz) * (1.0 - smoothstep_scalar(0.66, 0.73, sz));
-    let ear_y = smoothstep_scalar(0.38, 0.46, sy) * (1.0 - smoothstep_scalar(0.74, 0.84, sy));
+    let ear_x = smoothstep_scalar(0.66, 0.76, ax);
+    let ear_z = smoothstep_scalar(0.40, 0.48, sz) * (1.0 - smoothstep_scalar(0.69, 0.76, sz));
+    let ear_y = smoothstep_scalar(0.36, 0.45, sy) * (1.0 - smoothstep_scalar(0.75, 0.85, sy));
     let ear_mask = (ear_x * ear_z * ear_y).clamp(0.0, 1.0);
     combined * (1.0 - ear_mask)
 }
@@ -468,23 +468,27 @@ pub fn make_head_hair_groom(
             let mut pts = Vec::with_capacity(14);
             for k in 0..14 {
                 let t = (k as f64) / 13.0;
-                let px = frame.cx + side * r_x * (0.98 - 0.16 * t);
-                let py = frame.y_front + frame.depth * (0.28 + 0.14 * s + 0.54 * t);
-                let pz = frame.z_min + frame.height * (0.87 - 0.16 * s - 0.14 * t);
-                let lift = (0.0044 * scale) + vol * 0.44 * (t * PI).sin();
+                let px = frame.cx + side * r_x * (0.97 - 0.16 * t);
+                let py_frac = 0.28 + 0.14 * s + 0.54 * t;
+                let py = frame.y_front + frame.depth * py_frac;
+                let base_z = 0.875 - 0.115 * s - 0.105 * t;
+                let ear_arch = 0.048 * (-0.5 * ((py_frac - 0.56) / 0.14).powi(2)).exp();
+                let pz_frac = base_z.max(0.695) + ear_arch * (1.0 - t * 0.45);
+                let pz = frame.z_min + frame.height * pz_frac;
+                let lift = (0.0040 * scale) + vol * 0.42 * (t * PI).sin();
                 let (snapped, nrm) = smooth_snap_to_head(head, &normals, Vec3::new(px, py, pz), scale, lift);
                 pts.push((snapped, nrm));
             }
             smooth_chain(&mut pts, 3);
-            add_fluted_clump(&mut out, &pts, 0.0118 * scale, 0.0064 * scale, flutes.min(4), params.groove_depth, op_id);
+            add_fluted_clump(&mut out, &pts, 0.0114 * scale, 0.0060 * scale, flutes.min(4), params.groove_depth, op_id);
         }
     }
 
-    let nape_count = 28usize;
+    let nape_count = 32usize;
     for ni in 0..nape_count {
         let u = -1.0 + 2.0 * (ni as f64) / ((nape_count - 1).max(1) as f64);
-        let a = u * 1.32;
-        let end_z = 0.44 + 0.065 * u * u + 0.010 * ((ni as f64) * 1.9).sin();
+        let a = u * 1.12;
+        let end_z = 0.44 + 0.085 * u * u + 0.010 * ((ni as f64) * 1.9).sin();
         let start_z = 0.88 - 0.04 * u * u;
         let mut pts = Vec::with_capacity(14);
         for k in 0..14 {
