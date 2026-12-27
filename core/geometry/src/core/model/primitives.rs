@@ -7,6 +7,8 @@ use std::f64::consts::PI;
 
 pub mod basic;
 pub mod extra;
+pub mod garment_fit;
+pub mod hair_lock;
 pub mod head_base_mesh;
 pub mod head_hair;
 pub mod head_hair_groom;
@@ -27,6 +29,8 @@ pub use basic::{
     try_make_cylinder, try_make_sphere, try_make_torus,
 };
 pub use extra::{make_monkey, make_quadsphere};
+pub use garment_fit::{make_garment_fit, GarmentFitParams, GarmentRegion};
+pub use hair_lock::{make_hair_lock, HairLockParams};
 pub use head_base_mesh::{make_head_base_mesh, trim_head_bust_base, HeadBaseMeshParams};
 pub use head_hair::{make_head_brows, make_head_eyes, make_head_hair_cc0_short, make_head_hair_strands};
 pub use head_hair_groom::{make_head_hair_groom, HairGroomStyle, HeadHairGroomParams, HeroLockStyle};
