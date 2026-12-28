@@ -10,6 +10,7 @@ pub mod extra;
 pub mod hair_lock;
 pub mod loft_refine;
 pub mod nurbs_patch;
+pub mod pleat_ring;
 pub mod poly_mesh;
 pub mod sheet;
 pub mod skin_graph;
@@ -26,6 +27,7 @@ pub use basic::{
 pub use extra::{make_monkey, make_quadsphere};
 pub use hair_lock::{make_hair_lock, HairLockParams};
 pub use nurbs_patch::{make_nurbs_patch, make_nurbs_patch_ex, NurbsPatchOptions};
+pub use pleat_ring::{make_pleat_ring, PleatProfile, PleatRingParams};
 pub use poly_mesh::make_poly_mesh;
 pub use sheet::{make_sheet, make_sheet_smooth, make_sheet_with_budget};
 pub use skin_graph::{make_skin_graph, SkinEdge, SkinGraphOptions, SkinNode};

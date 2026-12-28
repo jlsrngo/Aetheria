@@ -9,6 +9,9 @@ pub struct HairLockParams {
     pub width: f64,
     pub thickness: f64,
     pub taper: f64,
+    pub root_taper: f64,
+    pub peak_t: f64,
+    pub ridge: f64,
     pub segs: usize,
     pub flutes: usize,
     pub groove: f64,
@@ -23,6 +26,9 @@ impl Default for HairLockParams {
             width: 0.036,
             thickness: 0.016,
             taper: 0.08,
+            root_taper: 1.0,
+            peak_t: 0.30,
+            ridge: 0.0,
             segs: 16,
             flutes: 2,
             groove: 0.18,
@@ -119,6 +125,9 @@ pub fn make_hair_lock(params: &HairLockParams, op_id: u32) -> Result<PolyMesh, S
 
     let segs = params.segs.clamp(4, 64);
     let taper = params.taper.clamp(0.02, 1.0);
+    let root_taper = params.root_taper.clamp(0.02, 1.0);
+    let peak_t = params.peak_t.clamp(0.05, 0.85);
+    let ridge_amp = params.ridge.clamp(0.0, 1.0);
     let flutes = params.flutes.min(6);
     let groove = params.groove.clamp(0.0, 0.45);
     let twist_rad = params.twist_deg.to_radians();
@@ -167,8 +176,21 @@ pub fn make_hair_lock(params: &HairLockParams, op_id: u32) -> Result<PolyMesh, S
         let cur_n = rotate_around_axis(nrm, t_curr, twist);
         let cur_s = t_curr.cross(cur_n);
 
-        let root_swell = 1.0 + 0.14 * (t * PI).sin();
-        let env = (1.0 - (1.0 - taper) * t.powf(1.35)).max(taper * 0.65);
+        let root_swell = if root_taper < 0.999 {
+            1.0
+        } else {
+            1.0 + 0.14 * (t * PI).sin()
+        };
+        let env = if root_taper >= 0.999 {
+            (1.0 - (1.0 - taper) * t.powf(1.35)).max(taper * 0.65)
+        } else if t <= peak_t {
+            let u = (t / peak_t).clamp(0.0, 1.0);
+            let s = u * u * (3.0 - 2.0 * u);
+            root_taper + (1.0 - root_taper) * s
+        } else {
+            let u = ((t - peak_t) / (1.0 - peak_t)).clamp(0.0, 1.0);
+            (1.0 - (1.0 - taper) * u.powf(1.45)).max(taper * 0.65)
+        };
         let hw = width * 0.5 * env * root_swell;
         let ht = thickness * 0.5 * env * (0.95 + 0.15 * (t * PI).sin());
 
@@ -177,14 +199,26 @@ pub fn make_hair_lock(params: &HairLockParams, op_id: u32) -> Result<PolyMesh, S
             let a = (j as f64) / (ring_n as f64) * 2.0 * PI;
             let ca = a.cos();
             let sa = a.sin();
-            let ridge = if flutes > 0 && sa > 0.0 {
+            let flute_mod = if flutes > 0 && sa > 0.0 {
                 1.0 + groove * ((flutes as f64) * a * 2.0).cos() * sa
             } else {
                 1.0
             };
-            let camber = -0.18 * ht * (1.0 - ca * ca);
+            let crest = if ridge_amp > 0.0 && sa > 0.0 {
+                let center = (1.0 - ca.abs()).clamp(0.0, 1.0);
+                ridge_amp * center * center * sa
+            } else {
+                0.0
+            };
+            let camber_k = if ridge_amp > 0.0 { 0.24 } else { 0.18 };
+            let camber = -camber_k * ht * (1.0 - ca * ca);
+            let edge_pinch = if ridge_amp > 0.0 {
+                1.0 - 0.35 * ridge_amp * ca * ca
+            } else {
+                1.0
+            };
             let local_x = ca * hw;
-            let local_y = (sa * ht * ridge) + camber;
+            let local_y = (sa * ht * flute_mod * edge_pinch) + crest * ht + camber;
             let pos = pts[i] + cur_s * local_x + cur_n * local_y;
             ring.push(out.add_vert(pos));
         }
@@ -205,7 +239,12 @@ pub fn make_hair_lock(params: &HairLockParams, op_id: u32) -> Result<PolyMesh, S
         }
     }
 
-    let root_c = out.add_vert(pts[0]);
+    let root_off = if root_taper < 0.999 {
+        tangents[0] * (-thickness * root_taper * 0.40)
+    } else {
+        Vec3::new(0.0, 0.0, 0.0)
+    };
+    let root_c = out.add_vert(pts[0] + root_off);
     for j in 0..ring_n {
         let jn = (j + 1) % ring_n;
         let mut face: SmallVec<[usize; 4]> = SmallVec::new();
@@ -254,6 +293,7 @@ mod tests {
             groove: 0.20,
             twist_deg: 18.0,
             out_dir: Some(Vec3::new(0.0, -1.0, 0.0)),
+            ..Default::default()
         };
         let m = make_hair_lock(&p, 1).expect("hair_lock");
         assert!(m.verts.len() > 80);
@@ -296,5 +336,57 @@ mod tests {
             });
         assert!((root_span.1 - root_span.0) > (tip_span.1 - tip_span.0) * 2.0);
         assert!(make_hair_lock(&HairLockParams::default(), 1).is_err());
+    }
+
+    #[test]
+    fn hair_lock_root_taper_swells_at_mid_and_stays_watertight() {
+        let p = HairLockParams {
+            points: vec![
+                Vec3::new(0.0, 0.0, 0.30),
+                Vec3::new(0.0, -0.04, 0.20),
+                Vec3::new(0.0, -0.06, 0.10),
+                Vec3::new(0.0, -0.04, 0.0),
+            ],
+            width: 0.08,
+            thickness: 0.036,
+            taper: 0.08,
+            root_taper: 0.12,
+            peak_t: 0.35,
+            ridge: 0.45,
+            segs: 18,
+            flutes: 1,
+            groove: 0.08,
+            twist_deg: 0.0,
+            out_dir: Some(Vec3::new(0.0, -1.0, 0.0)),
+        };
+        let m = make_hair_lock(&p, 2).expect("hair_lock root_taper");
+        let span_x = |z0: f64, z1: f64| {
+            let (mn, mx) = m
+                .verts
+                .iter()
+                .filter(|v| v.z >= z0 && v.z <= z1)
+                .map(|v| v.x)
+                .fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), x| {
+                    (a.min(x), b.max(x))
+                });
+            mx - mn
+        };
+        let root_w = span_x(0.285, 0.32);
+        let mid_w = span_x(0.16, 0.24);
+        let tip_w = span_x(-0.02, 0.02);
+        assert!(mid_w > root_w * 3.0);
+        assert!(mid_w > tip_w * 3.0);
+
+        let mut edge_cnt: HashMap<(usize, usize), usize> = HashMap::new();
+        for f in &m.faces {
+            let k = f.verts.len();
+            for i in 0..k {
+                let a = f.verts[i];
+                let b = f.verts[(i + 1) % k];
+                let key = if a < b { (a, b) } else { (b, a) };
+                *edge_cnt.entry(key).or_insert(0) += 1;
+            }
+        }
+        assert!(edge_cnt.values().all(|&c| c == 2));
     }
 }

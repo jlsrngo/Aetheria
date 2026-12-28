@@ -62,8 +62,10 @@ pub mod region_extend;
 pub mod split_separate;
 pub mod subdivide_edges;
 pub mod transform_verts;
+pub mod wrap_shell;
 
 pub use bisect_mirror::{bisect_plane_ex, mirror_mesh_ex};
+pub use wrap_shell::{wrap_shell, WrapShellParams};
 pub use cleanup::{
     fill_attribute_alpha, flip_faces, recalc_outside_normals, remove_doubles, smooth_laplacian_verts,
 };

@@ -520,6 +520,131 @@ pub fn deform_cylindrical_shrinkwrap(mesh: &PolyMesh, min_radius: f64) -> PolyMe
     out
 }
 
+pub fn project_point_to_mesh(
+    bvh: &crate::core::queries::bvh::MeshBvh,
+    target_diag: f64,
+    point: Vec3,
+    offset: f64,
+    max_dist: f64,
+    ray_dir: Option<Vec3>,
+) -> Option<(Vec3, Vec3)> {
+    let max_d = if max_dist.is_finite() && max_dist > 0.0 {
+        max_dist
+    } else {
+        target_diag.max(1.0) * 4.0
+    };
+    let max_d_sq = max_d * max_d;
+    let dir_n = ray_dir.and_then(|d| {
+        if d.len_sq() > 1e-12 {
+            Some(d.normalized())
+        } else {
+            None
+        }
+    });
+    let hit = if let Some(d) = dir_n {
+        bvh.intersect_closest(point - d * max_d, d, 0.0, max_d * 2.0)
+            .map(|h| (h.pos, h.shading_normal, h.geo_normal))
+            .or_else(|| {
+                bvh.nearest_point(point, max_d_sq)
+                    .map(|cp| (cp.pos, cp.shading_normal, cp.geo_normal))
+            })
+    } else {
+        bvh.nearest_point(point, max_d_sq)
+            .map(|cp| (cp.pos, cp.shading_normal, cp.geo_normal))
+    };
+    hit.map(|(pos, sn, gn)| {
+        let n = if sn.len_sq() > 1e-12 {
+            sn.normalized()
+        } else if gn.len_sq() > 1e-12 {
+            gn.normalized()
+        } else {
+            Vec3::ZERO
+        };
+        (pos + n * offset, n)
+    })
+}
+
+pub fn project_curve_to_mesh(
+    target: &PolyMesh,
+    points: &[Vec3],
+    offset: f64,
+    max_dist: f64,
+    ray_dir: Option<Vec3>,
+) -> Vec<Vec3> {
+    if points.is_empty() || target.verts.is_empty() || target.faces.is_empty() {
+        return points.to_vec();
+    }
+    let bvh = crate::core::queries::bvh::MeshBvh::build(target);
+    let diag = target.aabb().size().len();
+    points
+        .iter()
+        .map(|&p| {
+            project_point_to_mesh(&bvh, diag, p, offset, max_dist, ray_dir)
+                .map(|(q, _)| q)
+                .unwrap_or(p)
+        })
+        .collect()
+}
+
+pub fn deform_mesh_shrinkwrap(
+    mesh: &PolyMesh,
+    target: &PolyMesh,
+    offset: f64,
+    strength: f64,
+    max_dist: f64,
+    ray_dir: Option<Vec3>,
+    preserve_thickness: bool,
+) -> PolyMesh {
+    let mut out = mesh.clone();
+    if out.verts.is_empty() || target.verts.is_empty() || target.faces.is_empty() {
+        return out;
+    }
+    let w = strength.clamp(0.0, 1.0);
+    if w <= 0.0 {
+        return out;
+    }
+    let bvh = crate::core::queries::bvh::MeshBvh::build(target);
+    let diag = target.aabb().size().len();
+    let self_bvh = if preserve_thickness {
+        Some(crate::core::queries::bvh::MeshBvh::build(mesh))
+    } else {
+        None
+    };
+    let self_diag = mesh.aabb().size().len().max(1e-3);
+    let thick_axis = ray_dir
+        .and_then(|d| {
+            if d.len_sq() > 1e-12 {
+                Some(d.normalized())
+            } else {
+                None
+            }
+        })
+        .unwrap_or_else(|| {
+            let delta = target.aabb().center() - mesh.aabb().center();
+            if delta.len_sq() > 1e-12 {
+                delta.normalized()
+            } else {
+                Vec3::new(0.0, 1.0, 0.0)
+            }
+        });
+    for v in &mut out.verts {
+        let p = *v;
+        if let Some((hit_pos, n)) = project_point_to_mesh(&bvh, diag, p, 0.0, max_dist, ray_dir) {
+            let local_t = if let Some(ref sbvh) = self_bvh {
+                let reach = self_diag * 2.0;
+                sbvh.intersect_closest(p + thick_axis * reach, -thick_axis, 0.0, reach * 2.0)
+                    .map(|bh| (p - bh.pos).dot(-thick_axis).max(0.0))
+                    .unwrap_or(0.0)
+            } else {
+                0.0
+            };
+            let target_pt = hit_pos + n * (offset + local_t);
+            *v = p * (1.0 - w) + target_pt * w;
+        }
+    }
+    out
+}
+
 pub fn deform_ellipsoid_recess(
     mesh: &PolyMesh,
     center: Vec3,

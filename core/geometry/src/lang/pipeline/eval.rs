@@ -163,6 +163,178 @@ impl<'a> Parser<'a> {
                         .collect(),
                 ));
             }
+            "superellipse" => {
+                let rx = get_num_any(0, &["rx", "w", "width"], None)?.abs().max(1e-5);
+                let ry = get_num_any(1, &["ry", "rf", "front", "d"], Some(rx))?.abs().max(1e-5);
+                let ry_back = kw
+                    .get("ry_back")
+                    .or_else(|| kw.get("rb"))
+                    .or_else(|| kw.get("back"))
+                    .map(|v| v.as_num(&ctx))
+                    .transpose()?
+                    .unwrap_or(ry)
+                    .abs()
+                    .max(1e-5);
+                let y_off = kw
+                    .get("y_off")
+                    .or_else(|| kw.get("offset_y"))
+                    .map(|v| v.as_num(&ctx))
+                    .transpose()?
+                    .unwrap_or(0.0);
+                let power = kw
+                    .get("power")
+                    .or_else(|| kw.get("p"))
+                    .map(|v| v.as_num(&ctx))
+                    .transpose()?
+                    .unwrap_or(1.0)
+                    .clamp(0.2, 4.0);
+                let front_flat = kw
+                    .get("front_flat")
+                    .or_else(|| kw.get("flat"))
+                    .map(|v| v.as_num(&ctx))
+                    .transpose()?
+                    .unwrap_or(0.0)
+                    .clamp(0.0, 0.75);
+                let back_power = kw
+                    .get("back_power")
+                    .map(|v| v.as_num(&ctx))
+                    .transpose()?
+                    .unwrap_or(power)
+                    .clamp(0.2, 4.0);
+                let lobe_amp = kw
+                    .get("lobe_amp")
+                    .or_else(|| kw.get("lobe"))
+                    .map(|v| v.as_num(&ctx))
+                    .transpose()?
+                    .unwrap_or(0.0);
+                let lobe_pos = kw
+                    .get("lobe_pos")
+                    .map(|v| v.as_num(&ctx))
+                    .transpose()?
+                    .unwrap_or(0.56);
+                let lobe_width = kw
+                    .get("lobe_width")
+                    .map(|v| v.as_num(&ctx))
+                    .transpose()?
+                    .unwrap_or(0.34)
+                    .max(0.05);
+                let front_bulge = kw
+                    .get("front_bulge")
+                    .map(|v| v.as_num(&ctx))
+                    .transpose()?
+                    .unwrap_or(0.0);
+                let segs = whole_count(
+                    kw.get("segs")
+                        .or_else(|| kw.get("segments"))
+                        .or_else(|| pos.get(2))
+                        .map(|v| v.as_num(&ctx))
+                        .transpose()?
+                        .unwrap_or(32.0),
+                    &ctx,
+                )?
+                .clamp(6, 128);
+                let mut ring = Vec::with_capacity(segs);
+                for i in 0..segs {
+                    let a = 2.0 * std::f64::consts::PI * (i as f64) / (segs as f64);
+                    let ca = a.cos();
+                    let sa = a.sin();
+                    let sx = if ca >= 0.0 { 1.0 } else { -1.0 };
+                    let mut x = sx * ca.abs().powf(power) * rx;
+                    let y = if sa < 0.0 {
+                        let tf = sa.abs();
+                        let mut yy = -tf.powf((1.0 - front_flat).max(0.15)) * ry;
+                        if lobe_amp.abs() > 1e-9 {
+                            let bump = (-((tf - lobe_pos) / lobe_width).powi(2)).exp();
+                            x += sx * lobe_amp * bump * ca.abs().powf(0.60);
+                        }
+                        yy -= front_bulge * tf * tf * (1.0 - 0.45 * ca * ca);
+                        yy
+                    } else {
+                        let tb = sa;
+                        let yy = tb.powf(back_power) * ry_back;
+                        if lobe_amp.abs() > 1e-9 {
+                            let bump = (-((tb - 0.35) / 0.38).powi(2)).exp();
+                            x += sx * (lobe_amp * 0.40) * bump * ca.abs().powf(0.68);
+                        }
+                        yy
+                    };
+                    ring.push(Val::List(vec![Val::Num(x), Val::Num(y + y_off)]));
+                }
+                return Ok(Val::List(ring));
+            }
+            "project_curve" => {
+                let target_v = kw
+                    .get("target")
+                    .or_else(|| kw.get("other"))
+                    .or_else(|| pos.first())
+                    .cloned()
+                    .ok_or(format!("{ctx}: project_curve requires target=<mesh>"))?;
+                let target = self.mesh_or_union(target_v, &ctx)?;
+                let pts = kw
+                    .get("points")
+                    .or_else(|| kw.get("pts"))
+                    .or_else(|| pos.get(1))
+                    .ok_or(format!("{ctx}: project_curve requires points=[...]"))?
+                    .as_vec3_list(&ctx)?;
+                let offset = kw
+                    .get("offset")
+                    .or_else(|| pos.get(2))
+                    .map(|v| v.as_num(&ctx))
+                    .transpose()?
+                    .unwrap_or(0.0);
+                let max_dist = kw
+                    .get("max_dist")
+                    .or_else(|| kw.get("dist"))
+                    .map(|v| v.as_num(&ctx))
+                    .transpose()?
+                    .unwrap_or(0.0);
+                let ray_dir = kw.get("dir").map(|v| v.as_vec3(&ctx)).transpose()?;
+                let out_pts = crate::core::shaping::surfaces::project_curve_to_mesh(
+                    &target, &pts, offset, max_dist, ray_dir,
+                );
+                return Ok(Val::List(
+                    out_pts
+                        .into_iter()
+                        .map(|p| Val::List(vec![Val::Num(p.x), Val::Num(p.y), Val::Num(p.z)]))
+                        .collect(),
+                ));
+            }
+            "surface_point" => {
+                let target_v = kw
+                    .get("target")
+                    .or_else(|| kw.get("other"))
+                    .or_else(|| pos.first())
+                    .cloned()
+                    .ok_or(format!("{ctx}: surface_point requires target=<mesh>"))?;
+                let target = self.mesh_or_union(target_v, &ctx)?;
+                let p = kw
+                    .get("at")
+                    .or_else(|| kw.get("point"))
+                    .or_else(|| pos.get(1))
+                    .ok_or(format!("{ctx}: surface_point requires at=(x,y,z)"))?
+                    .as_vec3(&ctx)?;
+                let offset = kw
+                    .get("offset")
+                    .or_else(|| pos.get(2))
+                    .map(|v| v.as_num(&ctx))
+                    .transpose()?
+                    .unwrap_or(0.0);
+                let max_dist = kw
+                    .get("max_dist")
+                    .or_else(|| kw.get("dist"))
+                    .map(|v| v.as_num(&ctx))
+                    .transpose()?
+                    .unwrap_or(0.0);
+                let ray_dir = kw.get("dir").map(|v| v.as_vec3(&ctx)).transpose()?;
+                let bvh = crate::core::queries::bvh::MeshBvh::build(&target);
+                let diag = target.aabb().size().len();
+                let q = crate::core::shaping::surfaces::project_point_to_mesh(
+                    &bvh, diag, p, offset, max_dist, ray_dir,
+                )
+                .map(|(pt, _)| pt)
+                .unwrap_or(p);
+                return Ok(Val::List(vec![Val::Num(q.x), Val::Num(q.y), Val::Num(q.z)]));
+            }
             "nurbs" | "bspline" => {
                 let ctrl = kw
                     .get("points")
@@ -588,7 +760,8 @@ impl<'a> Parser<'a> {
             | "pattern_linear" | "pattern_radial" | "array" | "radial" | "mat" | "material"
             | "color" | "decimate" | "lod" | "smooth" | "flat" | "solidify" | "deform"
             | "unwrap" | "uv" | "vcolor" | "bake_color" | "remesh" | "bisect" | "pivot"
-            | "repair" | "bridge" => {
+            | "repair" | "bridge" | "wrap_shell" | "ffd" | "ellipsoid_recess"
+            | "halfspace_profile" | "dyntopo" | "shrinkwrap" => {
                 if pos.is_empty() {
                     return Err(format!("{ctx}: requires target mesh as first argument (or use `mesh | {name}(...)`)"));
                 }
@@ -702,6 +875,15 @@ impl<'a> Parser<'a> {
                 }
                 if let Some(v) = kw.get("taper") {
                     p.taper = v.as_num(&ctx)?;
+                }
+                if let Some(v) = kw.get("root_taper") {
+                    p.root_taper = v.as_num(&ctx)?;
+                }
+                if let Some(v) = kw.get("peak_t") {
+                    p.peak_t = v.as_num(&ctx)?;
+                }
+                if let Some(v) = kw.get("ridge") {
+                    p.ridge = v.as_num(&ctx)?;
                 }
                 if let Some(v) = kw.get("segs").or_else(|| kw.get("segments")) {
                     p.segs = whole_count(v.as_num(&ctx)?, &ctx)?.clamp(4, 64);
@@ -883,6 +1065,107 @@ impl<'a> Parser<'a> {
                 }
                 crate::core::primitives::make_skin_graph(&nodes, &edges, opts, op_id)
                     .map_err(|e| format!("{ctx}: {e}"))?
+            }
+            "pleat_ring" => {
+                use crate::core::primitives::{PleatProfile, PleatRingParams};
+                let mut p = PleatRingParams::default();
+                if let Some(v) = kw.get("r_top").or_else(|| kw.get("top")).or_else(|| pos.first()) {
+                    p.r_top = v.as_num(&ctx)?;
+                }
+                if let Some(v) = kw.get("r_bot").or_else(|| kw.get("bot")).or_else(|| pos.get(1)) {
+                    p.r_bot = v.as_num(&ctx)?;
+                }
+                if let Some(v) = kw.get("height").or_else(|| kw.get("h")).or_else(|| pos.get(2)) {
+                    p.height = v.as_num(&ctx)?;
+                }
+                if let Some(v) = kw.get("count").or_else(|| kw.get("pleats")) {
+                    p.pleat_count = whole_count(v.as_num(&ctx)?, &ctx)?;
+                }
+                if let Some(v) = kw.get("depth").or_else(|| kw.get("amp")) {
+                    p.pleat_depth = v.as_num(&ctx)?;
+                }
+                if let Some(v) = kw.get("thickness").or_else(|| kw.get("t")) {
+                    p.thickness = v.as_num(&ctx)?;
+                }
+                if let Some(v) = kw.get("ry_ratio").or_else(|| kw.get("aspect")) {
+                    p.ry_ratio = v.as_num(&ctx)?;
+                }
+                if let Some(v) = kw.get("top_depth_ratio").or_else(|| kw.get("top_depth")) {
+                    p.top_depth_ratio = v.as_num(&ctx)?;
+                }
+                if let Some(v) = kw.get("rows") {
+                    p.rows = whole_count(v.as_num(&ctx)?, &ctx)?;
+                }
+                if let Some(v) = kw.get("segs_per_pleat").or_else(|| kw.get("spp")) {
+                    p.segs_per_pleat = whole_count(v.as_num(&ctx)?, &ctx)?;
+                }
+                if let Some(v) = kw.get("flare_pow").or_else(|| kw.get("flare")) {
+                    p.flare_pow = v.as_num(&ctx)?;
+                }
+                if let Some(v) = kw.get("profile").or_else(|| kw.get("mode")) {
+                    p.profile = PleatProfile::parse(&v.as_str(&ctx)?)?;
+                }
+                crate::core::primitives::make_pleat_ring(&p, op_id)
+                    .map_err(|e| format!("{ctx}: {e}"))?
+            }
+            "quadsphere" => {
+                let r = get_num_any(0, &["r", "radius"], Some(1.0))?;
+                let sub = get_num_any(1, &["sub", "subdivs", "subdivisions"], Some(3.0))?
+                    .round()
+                    .clamp(0.0, 5.0) as usize;
+                crate::core::primitives::make_quadsphere(r, sub, op_id)
+                    .map_err(|e| format!("{ctx}: {e}"))?
+            }
+            "conformal_patch" => {
+                use crate::core::shaping::surfaces::make_conformal_spherical_patch;
+                let r = get_num_any(0, &["r", "radius"], Some(1.0))?;
+                let yaw_deg = get_num_any(1, &["yaw_deg", "yaw"], Some(30.0))?;
+                let pitch_deg = get_num_any(2, &["pitch_deg", "pitch"], Some(20.0))?;
+                let segs_u = kw
+                    .get("segs_u")
+                    .or_else(|| kw.get("su"))
+                    .map(|v| whole_count(v.as_num(&ctx)?, &ctx))
+                    .transpose()?
+                    .unwrap_or(16);
+                let segs_v = kw
+                    .get("segs_v")
+                    .or_else(|| kw.get("sv"))
+                    .map(|v| whole_count(v.as_num(&ctx)?, &ctx))
+                    .transpose()?
+                    .unwrap_or(12);
+                let radial_scale = kw
+                    .get("radial_scale")
+                    .or_else(|| kw.get("scale_r"))
+                    .map(|v| v.as_num(&ctx))
+                    .transpose()?
+                    .unwrap_or(1.01);
+                let thickness = kw
+                    .get("thickness")
+                    .or_else(|| kw.get("t"))
+                    .map(|v| v.as_num(&ctx))
+                    .transpose()?
+                    .unwrap_or(0.0);
+                let mut m = make_conformal_spherical_patch(
+                    r,
+                    yaw_deg.to_radians(),
+                    pitch_deg.to_radians(),
+                    segs_u,
+                    segs_v,
+                    radial_scale,
+                    op_id,
+                );
+                for f in &mut m.faces {
+                    for uv in &mut f.uvs {
+                        uv[1] = 1.0 - uv[1];
+                    }
+                }
+                if thickness > 1e-6 {
+                    m = crate::core::deform::solidify_mesh_ex(
+                        &m, thickness, 1.0, false, true, false, op_id,
+                    )
+                    .map_err(|e| format!("{ctx}: {e}"))?;
+                }
+                m
             }
             "torus" => {
                 let maj = get_num_any(0, &["R", "major"], None)?;
