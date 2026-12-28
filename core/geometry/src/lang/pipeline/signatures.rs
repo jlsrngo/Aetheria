@@ -579,6 +579,9 @@ pub(crate) fn allowed_pipe_kwargs(op_name: &str) -> Option<&'static [&'static st
             "double_sided",
             "faces",
             "tag",
+            "texture",
+            "map",
+            "albedo",
         ],
         "mirror" => &["axis", "union"],
         "pattern_linear" | "array" => &["count", "n", "step", "union"],
@@ -591,7 +594,7 @@ pub(crate) fn allowed_pipe_kwargs(op_name: &str) -> Option<&'static [&'static st
             "mode", "axis", "path", "corners", "angle", "factor", "subdivs", "at", "center",
             "radius", "r", "strength", "dir", "scale", "amp", "octaves", "seed", "ridge",
         ],
-        "unwrap" | "uv" => &["angle", "margin"],
+        "unwrap" | "uv" => &["angle", "margin", "mode", "axis", "only_front", "front_only"],
         "vcolor" | "bake_color" => &[
             "color", "low", "high", "axis", "sun", "shadow", "ambient", "steps", "ao", "faces",
             "multiply", "at", "center", "radius", "r", "strength", "factor", "mirror_x",

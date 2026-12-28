@@ -484,9 +484,109 @@ pub(crate) fn extract_sdf_surface_nets(
     if out.faces.is_empty() {
         return Err(format!("{face_tag}: produced empty surface"));
     }
+    project_verts_to_isosurface(&mut out, phi, origin, nx, ny, nz, h, 2, 0.45 * h);
     if smooth_iters > 0 {
         crate::ops::taubin_smooth_in_place(&mut out, smooth_iters, 0.2863, -0.3008);
     }
     out.ensure_outward_winding();
     Ok(out)
+}
+
+#[inline]
+fn sample_trilinear(
+    phi: &[f64],
+    origin: Vec3,
+    nx: usize,
+    ny: usize,
+    nz: usize,
+    h: f64,
+    p: Vec3,
+) -> Option<f64> {
+    let inv_h = 1.0 / h;
+    let fx = (p.x - origin.x) * inv_h;
+    let fy = (p.y - origin.y) * inv_h;
+    let fz = (p.z - origin.z) * inv_h;
+    if fx < 0.0
+        || fy < 0.0
+        || fz < 0.0
+        || fx >= (nx - 1) as f64
+        || fy >= (ny - 1) as f64
+        || fz >= (nz - 1) as f64
+    {
+        return None;
+    }
+    let ix = fx.floor() as usize;
+    let iy = fy.floor() as usize;
+    let iz = fz.floor() as usize;
+    let tx = fx - ix as f64;
+    let ty = fy - iy as f64;
+    let tz = fz - iz as f64;
+    let gidx = |x: usize, y: usize, z: usize| (z * ny + y) * nx + x;
+    let c000 = phi[gidx(ix, iy, iz)];
+    let c100 = phi[gidx(ix + 1, iy, iz)];
+    let c010 = phi[gidx(ix, iy + 1, iz)];
+    let c110 = phi[gidx(ix + 1, iy + 1, iz)];
+    let c001 = phi[gidx(ix, iy, iz + 1)];
+    let c101 = phi[gidx(ix + 1, iy, iz + 1)];
+    let c011 = phi[gidx(ix, iy + 1, iz + 1)];
+    let c111 = phi[gidx(ix + 1, iy + 1, iz + 1)];
+    let c00 = c000 + (c100 - c000) * tx;
+    let c10 = c010 + (c110 - c010) * tx;
+    let c01 = c001 + (c101 - c001) * tx;
+    let c11 = c011 + (c111 - c011) * tx;
+    let c0 = c00 + (c10 - c00) * ty;
+    let c1 = c01 + (c11 - c01) * ty;
+    Some(c0 + (c1 - c0) * tz)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn project_verts_to_isosurface(
+    mesh: &mut PolyMesh,
+    phi: &[f64],
+    origin: Vec3,
+    nx: usize,
+    ny: usize,
+    nz: usize,
+    h: f64,
+    iters: usize,
+    max_step: f64,
+) {
+    let eps = 0.35 * h;
+    let inv_2eps = 1.0 / (2.0 * eps);
+    let max_f = 1.5 * h;
+    for _ in 0..iters {
+        for v in &mut mesh.verts {
+            let p = *v;
+            let Some(f) = sample_trilinear(phi, origin, nx, ny, nz, h, p) else {
+                continue;
+            };
+            if !f.is_finite() || f.abs() > max_f {
+                continue;
+            }
+            let (Some(fxp), Some(fxn), Some(fyp), Some(fyn), Some(fzp), Some(fzn)) = (
+                sample_trilinear(phi, origin, nx, ny, nz, h, Vec3::new(p.x + eps, p.y, p.z)),
+                sample_trilinear(phi, origin, nx, ny, nz, h, Vec3::new(p.x - eps, p.y, p.z)),
+                sample_trilinear(phi, origin, nx, ny, nz, h, Vec3::new(p.x, p.y + eps, p.z)),
+                sample_trilinear(phi, origin, nx, ny, nz, h, Vec3::new(p.x, p.y - eps, p.z)),
+                sample_trilinear(phi, origin, nx, ny, nz, h, Vec3::new(p.x, p.y, p.z + eps)),
+                sample_trilinear(phi, origin, nx, ny, nz, h, Vec3::new(p.x, p.y, p.z - eps)),
+            ) else {
+                continue;
+            };
+            let grad = Vec3::new((fxp - fxn) * inv_2eps, (fyp - fyn) * inv_2eps, (fzp - fzn) * inv_2eps);
+            let g2 = grad.dot(grad);
+            if !g2.is_finite() || g2 < 1e-12 {
+                continue;
+            }
+            let mut step = grad * (-f / g2);
+            let slen = step.len();
+            if slen > max_step {
+                step = step * (max_step / slen);
+            }
+            let cand = p + step;
+            if cand.is_finite() {
+                *v = cand;
+            }
+        }
+    }
 }

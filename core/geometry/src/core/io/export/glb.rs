@@ -138,8 +138,16 @@ pub fn material_extensions_json(
 }
 
 fn gltf_material_dedup_key(mat: &Material) -> String {
+    let png_sig = mat.base_color_png.as_deref().map(|b| {
+        let mut h: u64 = 0xcbf29ce484222325;
+        for &byte in b {
+            h ^= byte as u64;
+            h = h.wrapping_mul(0x100000001b3);
+        }
+        format!("{}:{h:016x}", b.len())
+    });
     format!(
-        "{}:{:?}:{}:{}:{:?}:{}:{}:{}:{}:{}:{}:{:?}:{}:{}:{}:{}:{:?}",
+        "{}:{:?}:{}:{}:{:?}:{}:{}:{}:{}:{}:{}:{:?}:{}:{}:{}:{}:{:?}:{:?}",
         mat.name,
         mat.color,
         mat.metallic,
@@ -157,6 +165,7 @@ fn gltf_material_dedup_key(mat: &Material) -> String {
         mat.iridescence,
         mat.anisotropy,
         mat.mtoon,
+        png_sig,
     )
 }
 
@@ -1080,15 +1089,51 @@ pub(crate) fn write_named_glb_bytes(
     }
 
     let mut used_extensions: BTreeSet<&'static str> = BTreeSet::new();
+    let mut images_vec: Vec<serde_json::Value> = Vec::new();
+    let mut textures_vec: Vec<serde_json::Value> = Vec::new();
     let mats_json = if has_mats {
         let mats: Vec<serde_json::Value> = mesh
             .materials
             .iter()
-            .map(|mat| build_gltf_material(mat, &mut used_extensions))
+            .map(|mat| {
+                let mut mjson = build_gltf_material(mat, &mut used_extensions);
+                if let Some(png) = &mat.base_color_png {
+                    while bin.len() % 4 != 0 {
+                        bin.push(0);
+                    }
+                    let off = bin.len();
+                    bin.extend_from_slice(png);
+                    let blen = png.len();
+                    while bin.len() % 4 != 0 {
+                        bin.push(0);
+                    }
+                    let img_bv = bv_idx;
+                    bv_idx += 1;
+                    bviews_json.push_str(&format!(
+                        r#",{{"buffer":0,"byteOffset":{off},"byteLength":{blen}}}"#
+                    ));
+                    let img_idx = images_vec.len();
+                    images_vec.push(serde_json::json!({"bufferView": img_bv, "mimeType": "image/png"}));
+                    let tex_idx = textures_vec.len();
+                    textures_vec.push(serde_json::json!({"source": img_idx}));
+                    mjson["pbrMetallicRoughness"]["baseColorTexture"] =
+                        serde_json::json!({"index": tex_idx});
+                }
+                mjson
+            })
             .collect();
         format!(r#","materials":{}"#, serde_json::Value::Array(mats))
     } else {
         String::new()
+    };
+    let imgs_json = if images_vec.is_empty() {
+        String::new()
+    } else {
+        format!(
+            r#","images":{},"textures":{}"#,
+            serde_json::Value::Array(images_vec),
+            serde_json::Value::Array(textures_vec)
+        )
     };
     let exts_json = if used_extensions.is_empty() {
         String::new()
@@ -1100,10 +1145,11 @@ pub(crate) fn write_named_glb_bytes(
     let yup_flag = if yup { "true" } else { "false" };
     let name_json = serde_json::json!(name);
     let mut json_bytes = format!(
-        r#"{{"asset":{{"version":"2.0","generator":"sculta-core 0.4","extras":{{"sculta_yup":{}}}}},"scene":0,"scenes":[{{"nodes":[0]}}],"nodes":[{{"mesh":0,"name":{name_json}}}],"meshes":[{{"name":{name_json},"primitives":[{}]}}]{}{},"buffers":[{{"byteLength":{}}}],"bufferViews":[{}],"accessors":[{}]}}"#,
+        r#"{{"asset":{{"version":"2.0","generator":"sculta-core 0.4","extras":{{"sculta_yup":{}}}}},"scene":0,"scenes":[{{"nodes":[0]}}],"nodes":[{{"mesh":0,"name":{name_json}}}],"meshes":[{{"name":{name_json},"primitives":[{}]}}]{}{}{},"buffers":[{{"byteLength":{}}}],"bufferViews":[{}],"accessors":[{}]}}"#,
         yup_flag,
         prims_json,
         mats_json,
+        imgs_json,
         exts_json,
         bin.len(),
         bviews_json,
@@ -1209,6 +1255,8 @@ pub fn write_scene_glb_bytes_with_options(
     let mut bviews: Vec<serde_json::Value> = Vec::new();
     let mut accessors: Vec<serde_json::Value> = Vec::new();
     let mut gltf_materials: Vec<serde_json::Value> = Vec::new();
+    let mut gltf_images: Vec<serde_json::Value> = Vec::new();
+    let mut gltf_textures: Vec<serde_json::Value> = Vec::new();
     let mut mat_dedup: HashMap<String, usize> = HashMap::new();
     let mut used_extensions: BTreeSet<&'static str> = BTreeSet::new();
     let mut gltf_meshes: Vec<serde_json::Value> = Vec::new();
@@ -1315,7 +1363,27 @@ pub fn write_scene_glb_bytes_with_options(
                 let key = gltf_material_dedup_key(mat);
                 let mslot = *mat_dedup.entry(key).or_insert_with(|| {
                     let idx = gltf_materials.len();
-                    gltf_materials.push(build_gltf_material(mat, &mut used_extensions));
+                    let mut mjson = build_gltf_material(mat, &mut used_extensions);
+                    if let Some(png) = &mat.base_color_png {
+                        while bin.len() % 4 != 0 {
+                            bin.push(0);
+                        }
+                        let off = bin.len();
+                        bin.extend_from_slice(png);
+                        let blen = png.len();
+                        while bin.len() % 4 != 0 {
+                            bin.push(0);
+                        }
+                        let img_bv = bviews.len();
+                        bviews.push(serde_json::json!({"buffer": 0, "byteOffset": off, "byteLength": blen}));
+                        let img_idx = gltf_images.len();
+                        gltf_images.push(serde_json::json!({"bufferView": img_bv, "mimeType": "image/png"}));
+                        let tex_idx = gltf_textures.len();
+                        gltf_textures.push(serde_json::json!({"source": img_idx}));
+                        mjson["pbrMetallicRoughness"]["baseColorTexture"] =
+                            serde_json::json!({"index": tex_idx});
+                    }
+                    gltf_materials.push(mjson);
                     idx
                 });
                 prim["material"] = serde_json::json!(mslot);
@@ -1643,6 +1711,10 @@ pub fn write_scene_glb_bytes_with_options(
     });
     if !gltf_materials.is_empty() {
         root["materials"] = serde_json::json!(gltf_materials);
+    }
+    if !gltf_images.is_empty() {
+        root["images"] = serde_json::json!(gltf_images);
+        root["textures"] = serde_json::json!(gltf_textures);
     }
     if used_gpu_instancing {
         used_extensions.insert("EXT_mesh_gpu_instancing");

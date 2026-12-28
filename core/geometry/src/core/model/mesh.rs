@@ -49,6 +49,8 @@ pub struct Material {
     pub anisotropy: f32,
     #[serde(default)]
     pub mtoon: Option<MtoonParams>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_color_png: Option<Vec<u8>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -84,6 +86,7 @@ impl Default for Material {
             iridescence: 0.0,
             anisotropy: 0.0,
             mtoon: None,
+            base_color_png: None,
         }
     }
 }

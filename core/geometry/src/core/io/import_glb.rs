@@ -719,6 +719,7 @@ fn read_glb_geometry(
                         iridescence,
                         anisotropy,
                         mtoon,
+                        base_color_png: None,
                     });
                     mat_map.insert(mi, slot);
                     Some(slot)
