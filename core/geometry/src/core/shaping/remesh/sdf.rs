@@ -165,7 +165,10 @@ fn rasterize_narrow_band_sdf(
 }
 
 #[inline]
-fn sdf_smin(a: f64, b: f64, k: f64) -> f64 {
+pub(crate) fn sdf_smin(a: f64, b: f64, k: f64) -> f64 {
+    if k <= 1e-12 {
+        return a.min(b);
+    }
     let h = (k - (a - b).abs()).max(0.0) / k;
     a.min(b) - h * h * k * 0.25
 }
@@ -240,6 +243,24 @@ pub fn sdf_boolean_blend(
         };
     }
 
+    let mut out = extract_sdf_surface_nets(&mut phi, origin, nx, ny, nz, h, "sdf_blend", 2, op_id)?;
+    out.materials = a.materials.clone();
+    out.smooth_angle_deg = Some(a.smooth_angle_deg.unwrap_or(45.0).max(45.0));
+    Ok(out)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn extract_sdf_surface_nets(
+    phi: &mut [f64],
+    origin: Vec3,
+    nx: usize,
+    ny: usize,
+    nz: usize,
+    h: f64,
+    face_tag: &str,
+    smooth_iters: usize,
+    op_id: u32,
+) -> Result<PolyMesh, String> {
     let gidx = |ix: usize, iy: usize, iz: usize| (iz * ny + iy) * nx + ix;
     for _ in 0..24 {
         let mut changed = false;
@@ -318,8 +339,7 @@ pub fn sdf_boolean_blend(
     }
 
     let mut out = PolyMesh::new();
-    out.materials = a.materials.clone();
-    out.smooth_angle_deg = Some(a.smooth_angle_deg.unwrap_or(45.0).max(45.0));
+    out.smooth_angle_deg = Some(60.0);
 
     let cnx = nx - 1;
     let cny = ny - 1;
@@ -402,9 +422,9 @@ pub fn sdf_boolean_blend(
         |v0: Option<usize>, v1: Option<usize>, v2: Option<usize>, v3: Option<usize>, flip: bool| {
             if let (Some(a), Some(b), Some(c), Some(d)) = (v0, v1, v2, v3) {
                 if flip {
-                    out.add_face(smallvec![a, d, c, b], op_id, Some("sdf_blend"));
+                    out.add_face(smallvec![a, d, c, b], op_id, Some(face_tag));
                 } else {
-                    out.add_face(smallvec![a, b, c, d], op_id, Some("sdf_blend"));
+                    out.add_face(smallvec![a, b, c, d], op_id, Some(face_tag));
                 }
             }
         };
@@ -462,9 +482,11 @@ pub fn sdf_boolean_blend(
     }
 
     if out.faces.is_empty() {
-        return Err("sdf_boolean_blend: produced empty surface".into());
+        return Err(format!("{face_tag}: produced empty surface"));
     }
-    crate::ops::taubin_smooth_in_place(&mut out, 2, 0.2863, -0.3008);
+    if smooth_iters > 0 {
+        crate::ops::taubin_smooth_in_place(&mut out, smooth_iters, 0.2863, -0.3008);
+    }
     out.ensure_outward_winding();
     Ok(out)
 }

@@ -10,7 +10,9 @@ pub mod extra;
 pub mod hair_lock;
 pub mod loft_refine;
 pub mod nurbs_patch;
+pub mod poly_mesh;
 pub mod sheet;
+pub mod skin_graph;
 pub mod text_gear;
 pub mod thread_sweep;
 pub mod tube_loft;
@@ -24,7 +26,9 @@ pub use basic::{
 pub use extra::{make_monkey, make_quadsphere};
 pub use hair_lock::{make_hair_lock, HairLockParams};
 pub use nurbs_patch::{make_nurbs_patch, make_nurbs_patch_ex, NurbsPatchOptions};
+pub use poly_mesh::make_poly_mesh;
 pub use sheet::{make_sheet, make_sheet_smooth, make_sheet_with_budget};
+pub use skin_graph::{make_skin_graph, SkinEdge, SkinGraphOptions, SkinNode};
 pub use text_gear::{make_gear, make_text_3d};
 pub use ttf_text::{
     make_text_3d_from_ttf, make_text_3d_from_ttf_ex, TextAlignX, TextAlignY, TextOverflow,

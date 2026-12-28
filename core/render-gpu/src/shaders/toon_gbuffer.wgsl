@@ -737,7 +737,8 @@ fn shade_gbuffer_inner(in: VsOut, front_facing: bool) -> GBufferOut {
             let spec_gain = mix(0.12, 0.55, max(eff_metal, 1.0 - eff_rough));
             col = clamp(col + spec_tint * spec_mask * spec_gain, vec3<f32>(0.0), vec3<f32>(1.0));
         } else {
-            let spec_band = smoothstep(0.76, 0.84, ndotl);
+            let matte_atten = 1.0 - smoothstep(0.55, 0.90, eff_rough);
+            let spec_band = smoothstep(0.76, 0.84, ndotl) * matte_atten;
             col = mix(col, min(col * 1.12 + vec3<f32>(0.04, 0.035, 0.025), vec3<f32>(1.0)), spec_band * 0.45);
         }
     }

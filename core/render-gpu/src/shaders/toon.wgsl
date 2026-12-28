@@ -400,12 +400,14 @@ fn fs_main(in: VsOut, @builtin(front_facing) front_facing: bool) -> @location(0)
             let spec_gain = mix(0.12, 0.55, max(eff_metal, 1.0 - eff_rough));
             col = clamp(col + spec_tint * spec_mask * spec_gain, vec3<f32>(0.0), vec3<f32>(1.0));
         } else {
-            let spec_ring = smoothstep(0.90, 0.96, ndoth) * smoothstep(0.10, 0.50, ndotl);
+            let matte_atten = 1.0 - smoothstep(0.55, 0.90, eff_rough);
+            let spec_ring = smoothstep(0.90, 0.96, ndoth) * smoothstep(0.10, 0.50, ndotl) * matte_atten;
             col = clamp(col + vec3<f32>(1.0, 0.97, 0.92) * spec_ring * 0.09, vec3<f32>(0.0), vec3<f32>(1.0));
         }
     }
 
-    let spec_band = smoothstep(0.78, 0.88, ndotl);
+    let matte_band_atten = 1.0 - smoothstep(0.55, 0.90, eff_rough);
+    let spec_band = smoothstep(0.78, 0.88, ndotl) * matte_band_atten;
     let spec_w = select(0.45, 0.12, is_v2);
     col = mix(col, min(col * 1.08 + vec3<f32>(0.025, 0.02, 0.015), vec3<f32>(1.0)), spec_band * spec_w);
 

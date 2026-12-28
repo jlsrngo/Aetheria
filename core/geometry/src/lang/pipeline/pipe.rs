@@ -1771,6 +1771,7 @@ impl<'a> Parser<'a> {
                     .map(|v| v.as_bool(&ctx))
                     .transpose()?
                     .unwrap_or(false);
+                let path_opt = kw.get("path").map(|v| v.as_vec3_list(&ctx)).transpose()?;
                 let params = crate::core::deform::SculptParams {
                     falloff,
                     mask: None,
@@ -1782,27 +1783,53 @@ impl<'a> Parser<'a> {
                     crease_pinch_factor,
                     ..Default::default()
                 };
-                let first = crate::core::deform::deform_sculpt_ex(
-                    &mesh,
-                    sm,
-                    center,
-                    radius,
-                    strength,
-                    dir,
-                    subdivs,
-                    params.clone(),
-                    op_id,
-                )
-                .map_err(|e| format!("{ctx}: {e}"))?;
-                if mirror_x && center.x.abs() > 1e-6 {
-                    let m_center = Vec3::new(-center.x, center.y, center.z);
-                    let m_dir = Vec3::new(-dir.x, dir.y, dir.z);
-                    crate::core::deform::deform_sculpt_ex(
-                        &first, sm, m_center, radius, strength, m_dir, 0, params, op_id,
+                if let Some(path) = path_opt {
+                    let first = crate::core::deform::deform_sculpt_stroke(
+                        &mesh,
+                        sm,
+                        &path,
+                        radius,
+                        strength,
+                        dir,
+                        subdivs,
+                        params.clone(),
+                        op_id,
                     )
-                    .map_err(|e| format!("{ctx}: {e}"))
+                    .map_err(|e| format!("{ctx}: {e}"))?;
+                    if mirror_x && path.iter().any(|p| p.x.abs() > 1e-6) {
+                        let m_path: Vec<Vec3> =
+                            path.iter().map(|p| Vec3::new(-p.x, p.y, p.z)).collect();
+                        let m_dir = Vec3::new(-dir.x, dir.y, dir.z);
+                        crate::core::deform::deform_sculpt_stroke(
+                            &first, sm, &m_path, radius, strength, m_dir, 0, params, op_id,
+                        )
+                        .map_err(|e| format!("{ctx}: {e}"))
+                    } else {
+                        Ok(first)
+                    }
                 } else {
-                    Ok(first)
+                    let first = crate::core::deform::deform_sculpt_ex(
+                        &mesh,
+                        sm,
+                        center,
+                        radius,
+                        strength,
+                        dir,
+                        subdivs,
+                        params.clone(),
+                        op_id,
+                    )
+                    .map_err(|e| format!("{ctx}: {e}"))?;
+                    if mirror_x && center.x.abs() > 1e-6 {
+                        let m_center = Vec3::new(-center.x, center.y, center.z);
+                        let m_dir = Vec3::new(-dir.x, dir.y, dir.z);
+                        crate::core::deform::deform_sculpt_ex(
+                            &first, sm, m_center, radius, strength, m_dir, 0, params, op_id,
+                        )
+                        .map_err(|e| format!("{ctx}: {e}"))
+                    } else {
+                        Ok(first)
+                    }
                 }
             }
             "extract_face_set" => {

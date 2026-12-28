@@ -721,6 +721,169 @@ impl<'a> Parser<'a> {
                 crate::core::primitives::make_hair_lock(&p, op_id)
                     .map_err(|e| format!("{ctx}: {e}"))?
             }
+            "poly_mesh" | "facets" => {
+                let verts = kw
+                    .get("verts")
+                    .or_else(|| kw.get("vertices"))
+                    .or_else(|| pos.first())
+                    .ok_or(format!("{ctx}: poly_mesh requires verts=[(x,y,z), ...]"))?
+                    .as_vec3_list(&ctx)?;
+                let faces_val = kw
+                    .get("faces")
+                    .or_else(|| pos.get(1))
+                    .ok_or(format!("{ctx}: poly_mesh requires faces=[[i,j,k,...], ...]"))?;
+                let faces = match faces_val {
+                    Val::List(items) => {
+                        let mut out = Vec::with_capacity(items.len());
+                        for it in items {
+                            out.push(it.as_usize_list(&ctx)?);
+                        }
+                        out
+                    }
+                    _ => return Err(format!("{ctx}: faces must be a list of index lists")),
+                };
+                let creases_val = kw.get("creases").or_else(|| pos.get(2));
+                let mut creases = Vec::new();
+                if let Some(cv) = creases_val {
+                    match cv {
+                        Val::List(items) => {
+                            for it in items {
+                                match it {
+                                    Val::List(entry) if entry.len() == 2 || entry.len() == 3 => {
+                                        let a_n = entry[0].as_num(&ctx)?;
+                                        let b_n = entry[1].as_num(&ctx)?;
+                                        if !a_n.is_finite()
+                                            || !b_n.is_finite()
+                                            || a_n < 0.0
+                                            || b_n < 0.0
+                                            || a_n.fract().abs() > 1e-9
+                                            || b_n.fract().abs() > 1e-9
+                                        {
+                                            return Err(format!(
+                                                "{ctx}: crease indices must be non-negative whole numbers"
+                                            ));
+                                        }
+                                        let w = if entry.len() == 3 {
+                                            entry[2].as_num(&ctx)? as f32
+                                        } else {
+                                            1.0
+                                        };
+                                        creases.push((a_n.round() as usize, b_n.round() as usize, w));
+                                    }
+                                    _ => {
+                                        return Err(format!(
+                                            "{ctx}: each crease must be (a, b) or (a, b, weight)"
+                                        ))
+                                    }
+                                }
+                            }
+                        }
+                        _ => {
+                            return Err(format!(
+                                "{ctx}: creases must be a list of (a, b, weight) tuples"
+                            ))
+                        }
+                    }
+                }
+                let auto_orient = kw
+                    .get("auto_orient")
+                    .or_else(|| kw.get("orient"))
+                    .map(|v| v.as_bool(&ctx))
+                    .transpose()?
+                    .unwrap_or(true);
+                crate::core::primitives::make_poly_mesh(&verts, &faces, &creases, auto_orient, op_id)
+                    .map_err(|e| format!("{ctx}: {e}"))?
+            }
+            "skin_graph" | "skin" => {
+                use crate::core::primitives::{SkinEdge, SkinGraphOptions, SkinNode};
+                let nodes_val = kw
+                    .get("nodes")
+                    .or_else(|| pos.first())
+                    .ok_or(format!(
+                        "{ctx}: skin_graph requires nodes=[(x,y,z,r), ...]"
+                    ))?;
+                let nodes = match nodes_val {
+                    Val::List(items) => {
+                        let mut out = Vec::with_capacity(items.len());
+                        for it in items {
+                            match it {
+                                Val::List(entry) if entry.len() == 4 || entry.len() == 6 => {
+                                    let x = entry[0].as_num(&ctx)?;
+                                    let y = entry[1].as_num(&ctx)?;
+                                    let z = entry[2].as_num(&ctx)?;
+                                    let radii = if entry.len() == 4 {
+                                        let r = entry[3].as_num(&ctx)?;
+                                        Vec3::new(r, r, r)
+                                    } else {
+                                        Vec3::new(
+                                            entry[3].as_num(&ctx)?,
+                                            entry[4].as_num(&ctx)?,
+                                            entry[5].as_num(&ctx)?,
+                                        )
+                                    };
+                                    out.push(SkinNode {
+                                        pos: Vec3::new(x, y, z),
+                                        radii,
+                                    });
+                                }
+                                _ => {
+                                    return Err(format!(
+                                        "{ctx}: each skin_graph node must be (x, y, z, r) or (x, y, z, rx, ry, rz)"
+                                    ))
+                                }
+                            }
+                        }
+                        out
+                    }
+                    _ => return Err(format!("{ctx}: nodes must be a list of tuples")),
+                };
+                let mut edges = Vec::new();
+                if let Some(ev) = kw.get("edges").or_else(|| pos.get(1)) {
+                    match ev {
+                        Val::List(items) => {
+                            for it in items {
+                                match it {
+                                    Val::List(entry) if entry.len() == 2 || entry.len() == 3 => {
+                                        let a = whole_count(entry[0].as_num(&ctx)?, &ctx)?;
+                                        let b = whole_count(entry[1].as_num(&ctx)?, &ctx)?;
+                                        let smooth = if entry.len() == 3 {
+                                            Some(entry[2].as_num(&ctx)?)
+                                        } else {
+                                            None
+                                        };
+                                        edges.push(SkinEdge { a, b, smooth });
+                                    }
+                                    _ => {
+                                        return Err(format!(
+                                            "{ctx}: each skin_graph edge must be (a, b) or (a, b, smooth)"
+                                        ))
+                                    }
+                                }
+                            }
+                        }
+                        _ => return Err(format!("{ctx}: edges must be a list of index tuples")),
+                    }
+                }
+                let mut opts = SkinGraphOptions::default();
+                if let Some(v) = kw
+                    .get("smooth")
+                    .or_else(|| kw.get("blend"))
+                    .or_else(|| pos.get(2))
+                {
+                    opts.smooth = v.as_num(&ctx)?;
+                }
+                if let Some(v) = kw.get("voxel_size").or_else(|| kw.get("voxel")) {
+                    opts.voxel_size = v.as_num(&ctx)?;
+                }
+                if let Some(v) = kw.get("smooth_iters").or_else(|| kw.get("iters")) {
+                    opts.smooth_iters = whole_count(v.as_num(&ctx)?, &ctx)?;
+                }
+                if let Some(v) = kw.get("mirror_x").or_else(|| kw.get("mirror")) {
+                    opts.mirror_x = v.as_bool(&ctx)?;
+                }
+                crate::core::primitives::make_skin_graph(&nodes, &edges, opts, op_id)
+                    .map_err(|e| format!("{ctx}: {e}"))?
+            }
             "torus" => {
                 let maj = get_num_any(0, &["R", "major"], None)?;
                 let min = get_num_any(1, &["r", "minor"], None)?;

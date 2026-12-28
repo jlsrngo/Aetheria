@@ -160,6 +160,24 @@ fn glb_cache() -> &'static Mutex<HashMap<String, CachedGlbScene>> {
     CACHE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
+fn linear_to_srgb_channel(c: f32) -> f32 {
+    let x = c.clamp(0.0, 1.0);
+    if x <= 0.0031308 {
+        x * 12.92
+    } else {
+        1.055 * x.powf(1.0 / 2.4) - 0.055
+    }
+}
+
+fn linear_rgba_to_srgb(c: [f32; 4]) -> [f32; 4] {
+    [
+        linear_to_srgb_channel(c[0]),
+        linear_to_srgb_channel(c[1]),
+        linear_to_srgb_channel(c[2]),
+        c[3].clamp(0.0, 1.0),
+    ]
+}
+
 fn hash_u64<T: Hash>(value: &T) -> u64 {
     let mut h = std::collections::hash_map::DefaultHasher::new();
     value.hash(&mut h);
@@ -839,11 +857,12 @@ pub fn render_viewport_frame(req: &ViewportRenderRequest) -> Result<ViewportRend
                             prim.metallic,
                         )
                     } else {
-                        let shadow = derive_cel_shadow(prim.base_color);
+                        let srgb_base = linear_rgba_to_srgb(prim.base_color);
+                        let shadow = derive_cel_shadow(srgb_base);
                         let lifted_shadow = [
-                            (prim.base_color[0] * 0.62 + shadow[0] * 0.38).min(1.0),
-                            (prim.base_color[1] * 0.62 + shadow[1] * 0.38).min(1.0),
-                            (prim.base_color[2] * 0.62 + shadow[2] * 0.38).min(1.0),
+                            (srgb_base[0] * 0.62 + shadow[0] * 0.38).min(1.0),
+                            (srgb_base[1] * 0.62 + shadow[1] * 0.38).min(1.0),
+                            (srgb_base[2] * 0.62 + shadow[2] * 0.38).min(1.0),
                             1.0,
                         ];
                         let k = if prim.texture_key.is_some() {
@@ -857,7 +876,7 @@ pub fn render_viewport_frame(req: &ViewportRenderRequest) -> Result<ViewportRend
                             (radius * 0.0032).clamp(0.001, 0.008)
                         };
                         (
-                            prim.base_color,
+                            srgb_base,
                             lifted_shadow,
                             ow,
                             0.28,
