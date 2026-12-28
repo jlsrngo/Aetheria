@@ -57,10 +57,10 @@ impl HeadZone {
         let sz = (p.z - f.z_min) / f.height;
         let front = smoothstep(-0.15, 0.35, -n.y);
         match self {
-            Self::Glabella => gauss3(ax, sy, sz, 0.0, 0.14, 0.72, 0.14, 0.22, 0.055) * front,
-            Self::BrowRidge => gauss3(ax, sy, sz, 0.34, 0.18, 0.73, 0.22, 0.24, 0.050) * front,
-            Self::BrowInner => gauss3(ax, sy, sz, 0.16, 0.14, 0.71, 0.12, 0.22, 0.045) * front,
-            Self::CheekHollow => gauss3(ax, sy, sz, 0.42, 0.28, 0.49, 0.16, 0.20, 0.085) * front,
+            Self::Glabella => gauss3(ax, sy, sz, 0.0, 0.14, 0.688, 0.095, 0.22, 0.038) * front,
+            Self::BrowRidge => gauss3(ax, sy, sz, 0.34, 0.16, 0.688, 0.22, 0.24, 0.036) * front,
+            Self::BrowInner => gauss3(ax, sy, sz, 0.16, 0.14, 0.682, 0.11, 0.22, 0.036) * front,
+            Self::CheekHollow => gauss3(ax, sy, sz, 0.42, 0.28, 0.46, 0.16, 0.20, 0.075) * front,
             Self::Zygomatic => gauss3(ax, sy, sz, 0.42, 0.22, 0.60, 0.18, 0.22, 0.065) * front,
             Self::Jawline => gauss3(ax, sy, sz, 0.44, 0.34, 0.40, 0.18, 0.24, 0.075),
             Self::Chin => gauss3(ax, sy, sz, 0.0, 0.15, 0.35, 0.20, 0.20, 0.060) * front,
@@ -258,22 +258,25 @@ pub fn apply_head_sculpt_layer(mesh: &PolyMesh, layer: &HeadSculptLayer, _op_id:
         HeadSculptOp::Inflate => {
             for i in 0..out.verts.len() {
                 if weights[i] > 1e-4 {
-                    out.verts[i] = out.verts[i] + normals[i] * (layer.amount * weights[i]);
+                    out.verts[i] = out.verts[i] + normals[i] * (layer.amount * 1.35 * weights[i].powf(0.95));
                 }
             }
         }
         HeadSculptOp::Carve => {
             for i in 0..out.verts.len() {
                 if weights[i] > 1e-4 {
-                    out.verts[i] = out.verts[i] - normals[i] * (layer.amount * weights[i]);
+                    out.verts[i] = out.verts[i] - normals[i] * (layer.amount * 1.55 * weights[i].powf(1.05));
                 }
             }
         }
         HeadSculptOp::Crease => {
             for i in 0..out.verts.len() {
-                if weights[i] > 1e-4 {
-                    let w = weights[i] * weights[i];
-                    out.verts[i] = out.verts[i] - normals[i] * (layer.amount * w);
+                let w = weights[i];
+                if w > 1e-4 {
+                    let groove = w.powf(1.35);
+                    let ridge = (w * (1.0 - w) * 4.0).clamp(0.0, 1.0);
+                    let disp = layer.amount * (-1.65 * groove + 0.42 * ridge);
+                    out.verts[i] = out.verts[i] + normals[i] * disp;
                 }
             }
         }
@@ -294,22 +297,30 @@ pub fn apply_head_sculpt_layer(mesh: &PolyMesh, layer: &HeadSculptLayer, _op_id:
         }
         HeadSculptOp::Sharpen => {
             let adj = build_adjacency(&out);
-            let prev = out.verts.clone();
             let strength = layer.amount.clamp(0.0, 1.5);
-            for i in 0..out.verts.len() {
-                if weights[i] > 1e-4 && !adj[i].is_empty() {
-                    let mut avg = Vec3::ZERO;
-                    for &nb in &adj[i] {
-                        avg = avg + prev[nb];
+            let max_step = 0.004 * (frame.height / 0.284).max(0.1);
+            for _ in 0..3 {
+                let prev = out.verts.clone();
+                for i in 0..out.verts.len() {
+                    if weights[i] > 1e-4 && !adj[i].is_empty() {
+                        let mut avg = Vec3::ZERO;
+                        for &nb in &adj[i] {
+                            avg = avg + prev[nb];
+                        }
+                        avg = avg * (1.0 / adj[i].len() as f64);
+                        let mut delta = (prev[i] - avg) * (0.55 * strength * weights[i]);
+                        let dl = delta.len();
+                        if dl > max_step {
+                            delta = delta * (max_step / dl);
+                        }
+                        out.verts[i] = prev[i] + delta;
                     }
-                    avg = avg * (1.0 / adj[i].len() as f64);
-                    let detail = prev[i] - avg;
-                    out.verts[i] = prev[i] + detail * (strength * weights[i]);
                 }
             }
         }
     }
 
+    out.vertex_normals.clear();
     out.smooth_angle_deg = mesh.smooth_angle_deg.or(Some(85.0));
     out.weighted_normals = true;
     Ok(out)

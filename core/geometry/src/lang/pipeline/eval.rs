@@ -859,6 +859,20 @@ impl<'a> Parser<'a> {
                 };
                 crate::core::primitives::apply_head_sculpt_layer(&target, &layer, op_id)?
             }
+            "head_bust_trim" => {
+                let target = pos
+                    .first()
+                    .or_else(|| kw.get("head"))
+                    .ok_or_else(|| format!("{ctx}: head_bust_trim requires head mesh argument"))?
+                    .as_mesh(&ctx)?;
+                let cut_frac = kw
+                    .get("cut")
+                    .or_else(|| pos.get(1))
+                    .map(|v| v.as_num(&ctx))
+                    .transpose()?
+                    .unwrap_or(0.145);
+                crate::core::primitives::trim_head_bust_base(&target, cut_frac, op_id)?
+            }
             "human_base_mesh" | "human" => {
                 let mut p = crate::core::primitives::HumanBaseMeshParams::default();
                 p.height = get_num_any(0, &["height", "h"], Some(1.70))?;
@@ -884,6 +898,96 @@ impl<'a> Parser<'a> {
                     p.subsurf_levels = whole_count(v.as_num(&ctx)?, &ctx)?.min(2);
                 }
                 crate::core::primitives::make_human_base_mesh(&p, op_id)?
+            }
+            "hair_lock" => {
+                let pts = kw
+                    .get("points")
+                    .or_else(|| kw.get("pts"))
+                    .or_else(|| kw.get("curve"))
+                    .or_else(|| pos.first())
+                    .ok_or(format!("{ctx}: hair_lock requires points list"))?
+                    .as_vec3_list(&ctx)?;
+                let mut p = crate::core::primitives::HairLockParams {
+                    points: pts,
+                    ..crate::core::primitives::HairLockParams::default()
+                };
+                if let Some(v) = kw.get("width").or_else(|| kw.get("w")).or_else(|| pos.get(1)) {
+                    p.width = v.as_num(&ctx)?;
+                }
+                if let Some(v) = kw
+                    .get("thickness")
+                    .or_else(|| kw.get("t"))
+                    .or_else(|| pos.get(2))
+                {
+                    p.thickness = v.as_num(&ctx)?;
+                }
+                if let Some(v) = kw.get("taper") {
+                    p.taper = v.as_num(&ctx)?;
+                }
+                if let Some(v) = kw.get("segs").or_else(|| kw.get("segments")) {
+                    p.segs = whole_count(v.as_num(&ctx)?, &ctx)?.clamp(4, 64);
+                }
+                if let Some(v) = kw.get("flutes") {
+                    p.flutes = whole_count(v.as_num(&ctx)?, &ctx)?.min(6);
+                }
+                if let Some(v) = kw.get("groove") {
+                    p.groove = v.as_num(&ctx)?;
+                }
+                if let Some(v) = kw.get("twist").or_else(|| kw.get("twist_deg")) {
+                    p.twist_deg = v.as_num(&ctx)?;
+                }
+                if let Some(v) = kw.get("out_dir").or_else(|| kw.get("normal")) {
+                    p.out_dir = Some(v.as_vec3(&ctx)?);
+                }
+                crate::core::primitives::make_hair_lock(&p, op_id)
+                    .map_err(|e| format!("{ctx}: {e}"))?
+            }
+            "garment_fit" => {
+                let body_val = kw
+                    .get("body")
+                    .or_else(|| kw.get("target"))
+                    .or_else(|| kw.get("mesh"))
+                    .or_else(|| pos.first())
+                    .ok_or(format!("{ctx}: garment_fit requires body mesh"))?;
+                let body = body_val.as_mesh(&ctx)?;
+                let region_str = kw
+                    .get("region")
+                    .or_else(|| kw.get("kind"))
+                    .or_else(|| pos.get(1))
+                    .map(|v| v.as_str(&ctx))
+                    .transpose()?
+                    .unwrap_or("shirt");
+                let mut p = crate::core::primitives::GarmentFitParams {
+                    region: crate::core::primitives::GarmentRegion::parse(region_str)
+                        .map_err(|e| format!("{ctx}: {e}"))?,
+                    ..crate::core::primitives::GarmentFitParams::default()
+                };
+                if let Some(v) = kw.get("ease").or_else(|| pos.get(2)) {
+                    p.ease = v.as_num(&ctx)?;
+                }
+                if let Some(v) = kw.get("thickness").or_else(|| kw.get("t")) {
+                    p.thickness = v.as_num(&ctx)?;
+                }
+                if let Some(v) = kw.get("flare") {
+                    p.flare = v.as_num(&ctx)?;
+                }
+                if let Some(v) = kw.get("hem") {
+                    p.hem = v.as_num(&ctx)?;
+                }
+                if let Some(v) = kw.get("z_min").or_else(|| kw.get("z_min_frac")) {
+                    p.z_min_frac = Some(v.as_num(&ctx)?);
+                }
+                if let Some(v) = kw.get("z_max").or_else(|| kw.get("z_max_frac")) {
+                    p.z_max_frac = Some(v.as_num(&ctx)?);
+                }
+                if let Some(v) = kw.get("arm_reach").or_else(|| kw.get("sleeve")) {
+                    p.arm_reach = Some(v.as_num(&ctx)?);
+                }
+                if let Some(v) = kw.get("smooth").or_else(|| kw.get("smooth_iters")) {
+                    p.smooth_iters = whole_count(v.as_num(&ctx)?, &ctx)?.min(8);
+                }
+                crate::core::primitives::make_garment_fit(&body, &p, op_id)
+                    .map_err(|e| format!("{ctx}: {e}"))?
             }
             "torus" => {
                 let maj = get_num_any(0, &["R", "major"], None)?;

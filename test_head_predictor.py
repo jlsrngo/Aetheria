@@ -78,7 +78,7 @@ def build_forma_script(spec: dict, clay: bool) -> str:
         f'h2 = head_sculpt(h1, op="inflate", zone="brow_ridge", amount={sc["brow_ridge"]["amount"]})',
         f'h3 = head_sculpt(h2, op="carve", zone="cheek_hollow", amount={sc["cheek_hollow"]["amount"]})',
         f'h4 = head_sculpt(h3, op="sharpen", zone="jawline", amount={sc["jawline"]["strength"]})',
-        f'head = h4 | mat("head", color={skin_rgb}, roughness=0.74)',
+        f'head = head_bust_trim(h4, cut=0.145) | mat("head", color={skin_rgb}, roughness=0.74)',
         f'hair = head_hair_groom(h4, style="{hg["style"]}", part={hg["part_x"]}, volume={hg["volume"]}, '
         f'wave_amp={hg["wave_amp"]}, wave_freq={hg["wave_freq"]}, clumps=44, strands=5, '
         f'groove={hg["groove"]}, hero_lock="{hg["hero_lock"]}") | mat("hair", color={hair_rgb}, roughness=0.74)',

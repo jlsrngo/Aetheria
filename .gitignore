@@ -114,4 +114,15 @@ benchmarks/gp_parity/actual/
 # Motion capture data cache (L2: never commit raw or converted motion data)
 data/motion-cache/
 
+# Local ML perception/predictor weights & transient render experiments
+dinov2_models/
+measure_models/
+forma_vl_models/
+predicted_out*/
+*.onnx
+*.onnx.data
+*.task
+*.gguf
+
+
 

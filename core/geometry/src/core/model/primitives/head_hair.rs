@@ -320,33 +320,157 @@ pub fn make_head_eyes(head: &PolyMesh, op_id: u32) -> Result<PolyMesh, String> {
     Ok(out)
 }
 
+fn smooth_snap_to_surface(verts: &[Vec3], normals: &[Vec3], p: Vec3, scale: f64, offset: f64) -> (Vec3, Vec3) {
+    let eps = (0.008 * scale).max(1e-5);
+    let eps2 = eps * eps;
+    let k_max = 8usize;
+    let mut best: SmallVec<[(f64, usize); 8]> = SmallVec::new();
+    for (i, &v) in verts.iter().enumerate() {
+        let d2 = (v - p).dot(v - p);
+        if best.len() < k_max {
+            best.push((d2, i));
+            best.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
+        } else if d2 < best[k_max - 1].0 {
+            best[k_max - 1] = (d2, i);
+            best.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
+        }
+    }
+    if best.is_empty() {
+        return (p, Vec3::new(0.0, -1.0, 0.0));
+    }
+    let mut pos = Vec3::ZERO;
+    let mut nrm = Vec3::ZERO;
+    let mut wsum = 0.0;
+    for &(d2, idx) in &best {
+        let w = 1.0 / ((d2 + eps2) * (d2 + eps2));
+        pos = pos + verts[idx] * w;
+        nrm = nrm + normals[idx] * w;
+        wsum += w;
+    }
+    if wsum > 1e-18 {
+        pos = pos * (1.0 / wsum);
+        nrm = nrm * (1.0 / wsum);
+    }
+    let nl = nrm.len();
+    let unit_n = if nl > 1e-9 { nrm * (1.0 / nl) } else { Vec3::new(0.0, -1.0, 0.0) };
+    (pos + unit_n * offset, unit_n)
+}
+
+fn ray_tri_hit_plus_y(ox: f64, oy: f64, oz: f64, a: Vec3, b: Vec3, c: Vec3) -> Option<f64> {
+    let e1 = b - a;
+    let e2 = c - a;
+    let h = Vec3::new(e2.z, 0.0, -e2.x);
+    let det = e1.dot(h);
+    if det.abs() < 1e-12 {
+        return None;
+    }
+    let inv_det = 1.0 / det;
+    let s = Vec3::new(ox - a.x, oy - a.y, oz - a.z);
+    let u = s.dot(h) * inv_det;
+    if !(0.0..=1.0).contains(&u) {
+        return None;
+    }
+    let q = s.cross(e1);
+    let v = q.y * inv_det;
+    if v < 0.0 || u + v > 1.0 {
+        return None;
+    }
+    let t = e2.dot(q) * inv_det;
+    if t > 1e-6 {
+        Some(t)
+    } else {
+        None
+    }
+}
+
+fn project_front_surface_y(
+    head: &PolyMesh,
+    x: f64,
+    z: f64,
+    y_start: f64,
+    fallback_y: f64,
+) -> (Vec3, Vec3) {
+    let mut best_t = f64::INFINITY;
+    let mut best_n = Vec3::new(0.0, -1.0, 0.0);
+    for f in &head.faces {
+        let k = f.verts.len();
+        if k < 3 {
+            continue;
+        }
+        let a = head.verts[f.verts[0]];
+        for i in 1..(k - 1) {
+            let b = head.verts[f.verts[i]];
+            let c = head.verts[f.verts[i + 1]];
+            if let Some(t) = ray_tri_hit_plus_y(x, y_start, z, a, b, c) {
+                if t < best_t {
+                    best_t = t;
+                    let mut n = (b - a).cross(c - a);
+                    let nl = n.len();
+                    if nl > 1e-12 {
+                        n = n * (1.0 / nl);
+                        if n.y > 0.0 {
+                            n = n * -1.0;
+                        }
+                        best_n = n;
+                    }
+                }
+            }
+        }
+    }
+    if best_t.is_finite() {
+        (Vec3::new(x, y_start + best_t, z), best_n)
+    } else {
+        (Vec3::new(x, fallback_y, z), Vec3::new(0.0, -1.0, 0.0))
+    }
+}
+
 pub fn make_head_brows(head: &PolyMesh, op_id: u32) -> Result<PolyMesh, String> {
     if head.verts.is_empty() {
         return Err("head_brows requires non-empty head mesh".into());
     }
     let vn = compute_vertex_normals(head);
-    let aabb = head.aabb();
-    let cx = 0.5 * (aabb.min.x + aabb.max.x);
-    let h = aabb.max.z - aabb.min.z;
-    let brow_z = aabb.min.z + h * 0.658;
-    let y_front = aabb.min.y + 0.14 * (aabb.max.y - aabb.min.y);
-    let span = 0.28 * (aabb.max.x - aabb.min.x).min(0.22);
+    let frame = crate::core::primitives::head_zones::HeadZoneFrame::from_mesh(head);
+    let scale = (frame.height / 0.284).max(0.1);
+    let brow_z = frame.z_min + frame.height * 0.678;
+    let y_start = frame.y_front - frame.depth * 0.20;
+    let fallback_y = frame.y_front + frame.depth * 0.14;
+    let span = frame.half_w * 0.64;
 
     let mut out = PolyMesh::new();
     for side in [-1.0_f64, 1.0_f64] {
-        let mut pts = Vec::with_capacity(8);
-        for k in 0..8 {
-            let t = (k as f64) / 7.0;
-            let x = cx + side * (span * (0.16 + 0.86 * t));
-            let arch = (t * std::f64::consts::PI).sin() * 0.0026 + t * 0.0018 - 0.0014;
-            let raw = Vec3::new(x, y_front, brow_z + arch);
-            let (snapped, nrm) = snap_to_surface(head, &head.verts, &vn, raw, 0.0026);
-            pts.push((snapped, nrm));
+        let n_pts = 14usize;
+        let mut raw_hits: Vec<(Vec3, Vec3)> = Vec::with_capacity(n_pts);
+        for k in 0..n_pts {
+            let t = (k as f64) / ((n_pts - 1) as f64);
+            let x = frame.cx + side * (span * (0.14 + 0.86 * t));
+            let arch = ((t * std::f64::consts::PI).sin() * 0.0040 - 0.0010 * (1.0 - t) - 0.0016 * t) * scale;
+            let z = brow_z + arch;
+            let (hit_p, hit_n) = project_front_surface_y(head, x, z, y_start, fallback_y);
+            let (p, n) = if hit_p.y == fallback_y {
+                smooth_snap_to_surface(&head.verts, &vn, hit_p, scale, 0.0018 * scale)
+            } else {
+                (hit_p, hit_n)
+            };
+            raw_hits.push((p, n));
         }
-        add_ribbon(&mut out, &pts, 0.0056, 0.0024, 0.0036, op_id);
+
+        let mut pts = raw_hits.clone();
+        for i in 1..(n_pts - 1) {
+            let avg_y = raw_hits[i].0.y * 0.5 + (raw_hits[i - 1].0.y + raw_hits[i + 1].0.y) * 0.25;
+            pts[i].0.y = avg_y.min(raw_hits[i].0.y);
+            let avg_n = raw_hits[i].1 * 0.5 + (raw_hits[i - 1].1 + raw_hits[i + 1].1) * 0.25;
+            let nl = avg_n.len();
+            if nl > 1e-9 {
+                pts[i].1 = avg_n * (1.0 / nl);
+            }
+        }
+        for p in &mut pts {
+            p.0 = p.0 + p.1 * (0.0012 * scale);
+        }
+        add_ribbon(&mut out, &pts, 0.0056 * scale, 0.0020 * scale, 0.0026 * scale, op_id);
     }
 
-    out.smooth_angle_deg = Some(75.0);
+    out.smooth_angle_deg = Some(120.0);
     out.weighted_normals = true;
     Ok(out)
 }

@@ -50,14 +50,15 @@ fn apply_body_morphs(mut p: Vec3, params: &HumanBaseMeshParams) -> Vec3 {
     if waist_d.abs() > 1e-6 {
         let torso_mask = 1.0 - ((ax - 0.18) / 0.08).clamp(0.0, 1.0);
         let w = gauss1(p.z, 1.02, 0.11) * torso_mask;
-        p.x += sx * waist_d * 0.040 * w;
+        p.x += sx * waist_d * 0.040 * (ax / 0.14).clamp(0.0, 1.0) * w;
         p.y += p.y * waist_d * 0.18 * w;
     }
 
     let hip_d = params.hip_width - 1.0;
     if hip_d.abs() > 1e-6 {
-        let w = gauss1(p.z, 0.85, 0.11);
-        p.x += sx * hip_d * 0.048 * w;
+        let hip_mask = 1.0 - ((ax - 0.20) / 0.08).clamp(0.0, 1.0);
+        let w = gauss1(p.z, 0.85, 0.11) * hip_mask;
+        p.x += sx * hip_d * 0.048 * (ax / 0.17).clamp(0.0, 1.0) * w;
         p.y += p.y * hip_d * 0.12 * w;
     }
 
@@ -71,7 +72,9 @@ fn apply_body_morphs(mut p: Vec3, params: &HumanBaseMeshParams) -> Vec3 {
 
     let limb_d = params.limb_thickness - 1.0;
     if limb_d.abs() > 1e-6 {
-        let leg_w = (1.0 - ((p.z - 0.82) / 0.12).clamp(0.0, 1.0)) * (p.z / 0.12).clamp(0.0, 1.0);
+        let leg_w = (1.0 - ((p.z - 0.82) / 0.12).clamp(0.0, 1.0))
+            * (p.z / 0.12).clamp(0.0, 1.0)
+            * (ax / 0.045).clamp(0.0, 1.0);
         if leg_w > 1e-4 {
             let cx = sx * 0.095;
             p.x += (p.x - cx) * limb_d * 0.25 * leg_w;
@@ -133,5 +136,61 @@ mod tests {
         let min_x = m.verts.iter().map(|v| v.x).fold(f64::INFINITY, f64::min);
         let max_x = m.verts.iter().map(|v| v.x).fold(f64::NEG_INFINITY, f64::max);
         assert!((min_x + max_x).abs() < 1e-4, "expected bilateral X symmetry");
+    }
+
+    #[test]
+    fn human_base_mesh_morphs_preserve_midline_without_crossing() {
+        let base = make_human_base_mesh(&HumanBaseMeshParams {
+            subsurf_levels: 0,
+            ..HumanBaseMeshParams::default()
+        }, 1).expect("base body");
+        let cases = [
+            HumanBaseMeshParams {
+                height: 1.8103,
+                shoulder_width: 0.8512,
+                waist_width: 0.9239,
+                hip_width: 0.9443,
+                chest_depth: 0.9427,
+                limb_thickness: 0.907,
+                head_scale: 0.8802,
+                subsurf_levels: 0,
+            },
+            HumanBaseMeshParams {
+                height: 1.45,
+                shoulder_width: 0.82,
+                waist_width: 0.78,
+                hip_width: 0.82,
+                chest_depth: 0.84,
+                limb_thickness: 0.80,
+                head_scale: 0.85,
+                subsurf_levels: 0,
+            },
+            HumanBaseMeshParams {
+                height: 1.98,
+                shoulder_width: 1.25,
+                waist_width: 1.28,
+                hip_width: 1.28,
+                chest_depth: 1.25,
+                limb_thickness: 1.28,
+                head_scale: 1.22,
+                subsurf_levels: 0,
+            },
+        ];
+        for p in cases {
+            let morphed = make_human_base_mesh(&p, 1).expect("morphed body");
+            for (bv, mv) in base.verts.iter().zip(morphed.verts.iter()) {
+                assert!(mv.x.is_finite() && mv.y.is_finite() && mv.z.is_finite());
+                if bv.x == 0.0 {
+                    assert!(mv.x.abs() < 1e-7, "midline vertex drifted to {}", mv.x);
+                } else {
+                    assert!(
+                        bv.x.signum() == mv.x.signum(),
+                        "vertex crossed midline: {} -> {}",
+                        bv.x,
+                        mv.x
+                    );
+                }
+            }
+        }
     }
 }
