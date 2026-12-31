@@ -639,36 +639,68 @@ fn shade_gbuffer_inner(in: VsOut, front_facing: bool) -> GBufferOut {
         }
         if (is_smooth_pbr) {
             let lin_base = tex.rgb * clamp(obj.base_color.rgb, vec3<f32>(0.0), vec3<f32>(1.0));
-            let key_dir = normalize(vec3<f32>(-0.58, 0.48, 0.66));
-            let fill_dir = normalize(vec3<f32>(0.76, 0.18, 0.62));
-            let rim_dir = normalize(vec3<f32>(0.28, 0.56, -0.78));
-            let card_mask = obj.extra_material.z >= 0.0;
-            let card_shadow = select(shadow_vis, max(shadow_vis, 0.88), card_mask);
-            let raw_key = dot(n, key_dir);
-            let key_wrap = select(max(raw_key, 0.0), clamp(raw_key * 0.5 + 0.5, 0.40, 1.0), card_mask);
-            let key_d = key_wrap * mix(0.45, 1.0, card_shadow);
-            let fill_d = max(dot(n, fill_dir), 0.0);
-            let rim_d = max(dot(n, rim_dir), 0.0);
-            let hemi = clamp(n.y * 0.5 + 0.5, 0.0, 1.0);
-            let ambient_c = mix(vec3<f32>(0.13, 0.12, 0.12), vec3<f32>(0.24, 0.24, 0.25), hemi);
-            let irradiance = ambient_c
-                + vec3<f32>(0.96, 0.91, 0.84) * key_d * 0.95
-                + vec3<f32>(0.76, 0.82, 0.92) * fill_d * 0.22
-                + vec3<f32>(0.96, 0.94, 0.90) * rim_d * 0.26;
-            var pbr_col = lin_base * irradiance;
-            if (has_orm) {
-                pbr_col = pbr_col * mix(0.45, 1.0, orm_ao);
+            if (obj.pbr_factors.w > 2.5) {
+                let key_dir = normalize(vec3<f32>(-0.34, 0.54, 0.77));
+                let fill_dir = normalize(vec3<f32>(0.68, 0.22, 0.69));
+                let rim_dir = normalize(vec3<f32>(0.18, 0.52, -0.83));
+                let raw_key = dot(n, key_dir);
+                let wrap_key = clamp(raw_key * 0.52 + 0.52, 0.0, 1.0);
+                let soft_key = smoothstep(0.04, 0.92, wrap_key) * mix(0.72, 1.0, shadow_vis);
+                let fill_d = clamp(dot(n, fill_dir) * 0.45 + 0.55, 0.0, 1.0);
+                let rim_d = max(dot(n, rim_dir), 0.0);
+                let hemi = clamp(n.y * 0.5 + 0.5, 0.0, 1.0);
+                let shadow_tint = mix(vec3<f32>(0.88, 0.71, 0.64), vec3<f32>(0.96, 0.89, 0.83), hemi);
+                let lit_tint = vec3<f32>(1.04, 1.01, 0.97);
+                let shade_col = mix(shadow_tint * 0.58, lit_tint * 1.04, soft_key);
+                let bounce = vec3<f32>(0.13, 0.105, 0.09) * fill_d + vec3<f32>(0.06, 0.052, 0.046) * hemi;
+                var sty_col = lin_base * (shade_col + bounce);
+                let sss_band = exp(-pow((raw_key - 0.02) / 0.30, 2.0));
+                sty_col = sty_col + lin_base * vec3<f32>(0.09, 0.040, 0.020) * sss_band;
+                if (has_orm) {
+                    sty_col = sty_col * mix(0.62, 1.0, orm_ao);
+                }
+                let h_key = normalize(key_dir + v);
+                let ndoth_k = max(dot(n, h_key), 0.0);
+                let spec_exp = mix(10.0, 48.0, 1.0 - eff_rough);
+                let spec_k = pow(ndoth_k, spec_exp) * soft_key * mix(0.012, 0.14, 1.0 - eff_rough);
+                sty_col = sty_col + vec3<f32>(1.0, 0.97, 0.90) * spec_k;
+                let ndotv_s = max(dot(n, v), 0.0);
+                let fres_rim = pow(1.0 - ndotv_s, 3.0) * (0.28 + 0.72 * rim_d) * 0.12;
+                sty_col = sty_col + vec3<f32>(1.0, 0.95, 0.86) * fres_rim;
+                let mapped = sty_col / (sty_col + vec3<f32>(1.15));
+                col = linear_to_srgb_vec3(clamp(mix(sty_col, mapped * 1.92, 0.30), vec3<f32>(0.0), vec3<f32>(1.0)));
+            } else {
+                let key_dir = normalize(vec3<f32>(-0.58, 0.48, 0.66));
+                let fill_dir = normalize(vec3<f32>(0.76, 0.18, 0.62));
+                let rim_dir = normalize(vec3<f32>(0.28, 0.56, -0.78));
+                let card_mask = obj.extra_material.z >= 0.0;
+                let card_shadow = select(shadow_vis, max(shadow_vis, 0.88), card_mask);
+                let raw_key = dot(n, key_dir);
+                let key_wrap = select(max(raw_key, 0.0), clamp(raw_key * 0.5 + 0.5, 0.40, 1.0), card_mask);
+                let key_d = key_wrap * mix(0.45, 1.0, card_shadow);
+                let fill_d = max(dot(n, fill_dir), 0.0);
+                let rim_d = max(dot(n, rim_dir), 0.0);
+                let hemi = clamp(n.y * 0.5 + 0.5, 0.0, 1.0);
+                let ambient_c = mix(vec3<f32>(0.13, 0.12, 0.12), vec3<f32>(0.24, 0.24, 0.25), hemi);
+                let irradiance = ambient_c
+                    + vec3<f32>(0.96, 0.91, 0.84) * key_d * 0.95
+                    + vec3<f32>(0.76, 0.82, 0.92) * fill_d * 0.22
+                    + vec3<f32>(0.96, 0.94, 0.90) * rim_d * 0.26;
+                var pbr_col = lin_base * irradiance;
+                if (has_orm) {
+                    pbr_col = pbr_col * mix(0.45, 1.0, orm_ao);
+                }
+                let h_key = normalize(key_dir + v);
+                let ndoth_k = max(dot(n, h_key), 0.0);
+                let spec_exp = mix(10.0, 64.0, 1.0 - eff_rough);
+                let spec_k = pow(ndoth_k, spec_exp) * key_d * mix(0.06, 0.18, 1.0 - eff_rough);
+                pbr_col = pbr_col + vec3<f32>(1.0, 0.97, 0.92) * spec_k;
+                let ndotv_p = max(dot(n, v), 0.0);
+                let fres_rim = pow(1.0 - ndotv_p, 3.2) * (0.25 + 0.75 * rim_d) * 0.14;
+                pbr_col = pbr_col + vec3<f32>(0.95, 0.93, 0.90) * fres_rim;
+                let mapped = pbr_col / (pbr_col + vec3<f32>(1.0));
+                col = linear_to_srgb_vec3(clamp(mix(pbr_col, mapped * 1.65, 0.35), vec3<f32>(0.0), vec3<f32>(1.0)));
             }
-            let h_key = normalize(key_dir + v);
-            let ndoth_k = max(dot(n, h_key), 0.0);
-            let spec_exp = mix(10.0, 64.0, 1.0 - eff_rough);
-            let spec_k = pow(ndoth_k, spec_exp) * key_d * mix(0.06, 0.18, 1.0 - eff_rough);
-            pbr_col = pbr_col + vec3<f32>(1.0, 0.97, 0.92) * spec_k;
-            let ndotv_p = max(dot(n, v), 0.0);
-            let fres_rim = pow(1.0 - ndotv_p, 3.2) * (0.25 + 0.75 * rim_d) * 0.14;
-            pbr_col = pbr_col + vec3<f32>(0.95, 0.93, 0.90) * fres_rim;
-            let mapped = pbr_col / (pbr_col + vec3<f32>(1.0));
-            col = linear_to_srgb_vec3(clamp(mix(pbr_col, mapped * 1.65, 0.35), vec3<f32>(0.0), vec3<f32>(1.0)));
         } else {
             col = linear_to_srgb_vec3(anime_filmic_tonemap(col));
         }
@@ -751,7 +783,37 @@ fn shade_gbuffer_inner(in: VsOut, front_facing: bool) -> GBufferOut {
     col = col + obj.emissive_factor.rgb;
     if (is_smooth_pbr) {
         let lin_base = clamp(obj.base_color.rgb, vec3<f32>(0.0), vec3<f32>(1.0));
-        if (obj.pbr_factors.w > 1.5) {
+        if (obj.pbr_factors.w > 2.5) {
+            let key_dir = normalize(vec3<f32>(-0.34, 0.54, 0.77));
+            let fill_dir = normalize(vec3<f32>(0.68, 0.22, 0.69));
+            let rim_dir = normalize(vec3<f32>(0.18, 0.52, -0.83));
+            let raw_key = dot(n, key_dir);
+            let wrap_key = clamp(raw_key * 0.52 + 0.52, 0.0, 1.0);
+            let soft_key = smoothstep(0.04, 0.92, wrap_key) * mix(0.72, 1.0, shadow_vis);
+            let fill_d = clamp(dot(n, fill_dir) * 0.45 + 0.55, 0.0, 1.0);
+            let rim_d = max(dot(n, rim_dir), 0.0);
+            let hemi = clamp(n.y * 0.5 + 0.5, 0.0, 1.0);
+            let shadow_tint = mix(vec3<f32>(0.88, 0.71, 0.64), vec3<f32>(0.96, 0.89, 0.83), hemi);
+            let lit_tint = vec3<f32>(1.04, 1.01, 0.97);
+            let shade_col = mix(shadow_tint * 0.58, lit_tint * 1.04, soft_key);
+            let bounce = vec3<f32>(0.13, 0.105, 0.09) * fill_d + vec3<f32>(0.06, 0.052, 0.046) * hemi;
+            var sty_col = lin_base * (shade_col + bounce);
+            let sss_band = exp(-pow((raw_key - 0.02) / 0.30, 2.0));
+            sty_col = sty_col + lin_base * vec3<f32>(0.09, 0.040, 0.020) * sss_band;
+            if (has_orm) {
+                sty_col = sty_col * mix(0.62, 1.0, orm_ao);
+            }
+            let h_key = normalize(key_dir + v);
+            let ndoth_k = max(dot(n, h_key), 0.0);
+            let spec_exp = mix(10.0, 48.0, 1.0 - eff_rough);
+            let spec_k = pow(ndoth_k, spec_exp) * soft_key * mix(0.012, 0.14, 1.0 - eff_rough);
+            sty_col = sty_col + vec3<f32>(1.0, 0.97, 0.90) * spec_k;
+            let ndotv_s = max(dot(n, v), 0.0);
+            let fres_rim = pow(1.0 - ndotv_s, 3.0) * (0.28 + 0.72 * rim_d) * 0.12;
+            sty_col = sty_col + vec3<f32>(1.0, 0.95, 0.86) * fres_rim;
+            let mapped = sty_col / (sty_col + vec3<f32>(1.15));
+            col = linear_to_srgb_vec3(clamp(mix(sty_col, mapped * 1.92, 0.30), vec3<f32>(0.0), vec3<f32>(1.0)));
+        } else if (obj.pbr_factors.w > 1.5) {
             let v_n = normalize(vn);
             let k_dir = normalize(vec3<f32>(0.06, 0.62, 0.78));
             let f_dir = normalize(vec3<f32>(-0.78, -0.18, 0.60));

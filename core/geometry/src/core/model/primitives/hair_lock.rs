@@ -225,17 +225,24 @@ pub fn make_hair_lock(params: &HairLockParams, op_id: u32) -> Result<PolyMesh, S
         rings.push(ring);
     }
 
+    let n_segs = (rings.len() - 1).max(1) as f32;
+    let rn_f = ring_n as f32;
     for i in 0..(rings.len() - 1) {
         let r0 = &rings[i];
         let r1 = &rings[i + 1];
+        let v0 = (i as f32) / n_segs;
+        let v1 = ((i + 1) as f32) / n_segs;
         for j in 0..ring_n {
             let jn = (j + 1) % ring_n;
+            let u0 = (j as f32) / rn_f;
+            let u1 = ((j + 1) as f32) / rn_f;
             let mut face: SmallVec<[usize; 4]> = SmallVec::new();
             face.push(r0[jn]);
             face.push(r0[j]);
             face.push(r1[j]);
             face.push(r1[jn]);
-            out.add_face(face, op_id, None);
+            let fi = out.add_face(face, op_id, None);
+            out.faces[fi].uvs = vec![[u1, v0], [u0, v0], [u0, v1], [u1, v1]];
         }
     }
 
@@ -247,11 +254,14 @@ pub fn make_hair_lock(params: &HairLockParams, op_id: u32) -> Result<PolyMesh, S
     let root_c = out.add_vert(pts[0] + root_off);
     for j in 0..ring_n {
         let jn = (j + 1) % ring_n;
+        let u0 = (j as f32) / rn_f;
+        let u1 = ((j + 1) as f32) / rn_f;
         let mut face: SmallVec<[usize; 4]> = SmallVec::new();
         face.push(root_c);
         face.push(rings[0][j]);
         face.push(rings[0][jn]);
-        out.add_face(face, op_id, None);
+        let fi = out.add_face(face, op_id, None);
+        out.faces[fi].uvs = vec![[0.5, 0.0], [u0, 0.0], [u1, 0.0]];
     }
 
     let last = rings.len() - 1;
@@ -259,11 +269,14 @@ pub fn make_hair_lock(params: &HairLockParams, op_id: u32) -> Result<PolyMesh, S
     let tip_c = out.add_vert(pts[last] + tip_dir * (thickness * taper * 0.65));
     for j in 0..ring_n {
         let jn = (j + 1) % ring_n;
+        let u0 = (j as f32) / rn_f;
+        let u1 = ((j + 1) as f32) / rn_f;
         let mut face: SmallVec<[usize; 4]> = SmallVec::new();
         face.push(tip_c);
         face.push(rings[last][jn]);
         face.push(rings[last][j]);
-        out.add_face(face, op_id, None);
+        let fi = out.add_face(face, op_id, None);
+        out.faces[fi].uvs = vec![[0.5, 1.0], [u1, 1.0], [u0, 1.0]];
     }
 
     out.smooth_angle_deg = Some(115.0);
@@ -388,5 +401,14 @@ mod tests {
             }
         }
         assert!(edge_cnt.values().all(|&c| c == 2));
+        assert!(m.faces.iter().all(|f| f.uvs.len() == f.verts.len()));
+        let (v_min, v_max) = m
+            .faces
+            .iter()
+            .flat_map(|f| f.uvs.iter().map(|uv| uv[1]))
+            .fold((f32::INFINITY, f32::NEG_INFINITY), |(a, b), v| {
+                (a.min(v), b.max(v))
+            });
+        assert!((v_min - 0.0).abs() < 1e-5 && (v_max - 1.0).abs() < 1e-5);
     }
 }
