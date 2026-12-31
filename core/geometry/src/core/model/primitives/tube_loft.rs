@@ -4,8 +4,29 @@ use super::thread_sweep::add_sweep_rings;
 use super::loft_refine::*;
 
 pub fn make_tube(points: &[Vec3], radius: f64, ring_segs: usize, closed: bool, op_id: u32) -> Result<PolyMesh, String> {
+    make_tube_ex(points, radius, radius, radius, 1.0, 1.0, ring_segs, closed, op_id)
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "public primitive constructor API"
+)]
+pub fn make_tube_ex(
+    points: &[Vec3],
+    radius: f64,
+    r_start: f64,
+    r_end: f64,
+    mid_scale: f64,
+    aspect: f64,
+    ring_segs: usize,
+    closed: bool,
+    op_id: u32,
+) -> Result<PolyMesh, String> {
     if !radius.is_finite() || radius <= 1e-9 {
         return Err(format!("tube requires radius > 0 (got {radius})"));
+    }
+    if !r_start.is_finite() || r_start <= 1e-9 || !r_end.is_finite() || r_end <= 1e-9 {
+        return Err(format!("tube requires r_start/r_end > 0 (got {r_start}, {r_end})"));
     }
     if points.len() < 2 {
         return Err("tube requires at least 2 path points".into());
@@ -16,7 +37,8 @@ pub fn make_tube(points: &[Vec3], radius: f64, ring_segs: usize, closed: bool, o
     if let Some(bad) = points.iter().position(|p| !p.is_finite()) {
         return Err(format!("tube: path point {bad} is not finite"));
     }
-    let same_tol_sq = (radius * 1e-6).powi(2);
+    let max_r = radius.max(r_start).max(r_end);
+    let same_tol_sq = (max_r * 1e-6).powi(2);
     let mut cleaned: Vec<Vec3> = Vec::with_capacity(points.len());
     for &p in points {
         if cleaned.last().is_none_or(|q| (p - *q).len_sq() > same_tol_sq) {
@@ -37,15 +59,33 @@ pub fn make_tube(points: &[Vec3], radius: f64, ring_segs: usize, closed: bool, o
     let points: &[Vec3] = &cleaned;
     let ring_segs = ring_segs.clamp(6, 64);
     let n = points.len();
-    let circle: Vec<(f64, f64)> = (0..ring_segs)
+    let asp = aspect.abs().clamp(0.1, 10.0);
+    let ms = mid_scale.clamp(0.1, 5.0);
+    let is_uniform = (r_start - radius).abs() < 1e-9
+        && (r_end - radius).abs() < 1e-9
+        && (ms - 1.0).abs() < 1e-9
+        && (asp - 1.0).abs() < 1e-9;
+    let unit_circle: Vec<(f64, f64)> = (0..ring_segs)
         .map(|j| {
             let a = 2.0 * PI * (j as f64) / (ring_segs as f64);
             let (s, c) = a.sin_cos();
-            (radius * c, radius * s)
+            (c, s * asp)
         })
         .collect();
     let mut m = PolyMesh::new();
-    let rings = add_sweep_rings(&mut m, points, closed, Vec3::Y, "tube", &|_| circle.clone())?;
+    let end_avg = 0.5 * (r_start + r_end);
+    let mid_target = radius * ms;
+    let rings = add_sweep_rings(&mut m, points, closed, Vec3::Y, "tube", &|i| {
+        let rr = if is_uniform || n <= 1 {
+            radius
+        } else {
+            let t = (i as f64) / ((n - 1) as f64);
+            let r_lin = r_start + (r_end - r_start) * t;
+            let s = (PI * t).sin();
+            (r_lin + (mid_target - end_avg) * s).max(1e-6)
+        };
+        unit_circle.iter().map(|&(cx, cy)| (cx * rr, cy * rr)).collect()
+    })?;
 
     let seg_count = if closed { n } else { n - 1 };
     let mut seg_face_ranges: Vec<(usize, usize, Vec3, Vec3)> = Vec::with_capacity(seg_count);
@@ -78,7 +118,7 @@ pub fn make_tube(points: &[Vec3], radius: f64, ring_segs: usize, closed: bool, o
             "tube: sweep self-intersects (the path folds back or turns tighter than radius {radius} allows; widen the turn or reduce r)"
         ));
     }
-    if ring_segs >= 12 {
+    if is_uniform && ring_segs >= 12 {
         for (f_start, f_end, orig, axis) in seg_face_ranges {
             if axis.len_sq() > 0.5 {
                 let sid = m.add_surface(AnalyticSurface::cylinder(orig, axis, radius));

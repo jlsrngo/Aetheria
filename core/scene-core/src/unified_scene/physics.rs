@@ -835,6 +835,41 @@ impl UnifiedScene {
         Ok(removed)
     }
 
+    pub fn set_entity_geo_node_graphs(
+        &mut self,
+        entity_id: &str,
+        graphs: Vec<geometry::nodes::GeometryNodeGraph>,
+    ) -> Result<usize, String> {
+        if !self.entities.contains_key(entity_id) {
+            return Err(format!(
+                "[CHECK] set_entity_geo_node_graphs: unknown entity '{entity_id}'"
+            ));
+        }
+        for (i, graph) in graphs.iter().enumerate() {
+            if !graph.nodes.contains_key(&graph.output_node) {
+                return Err(format!(
+                    "[CHECK] set_entity_geo_node_graphs: graph[{i}] output node '{}' missing from graph",
+                    graph.output_node
+                ));
+            }
+        }
+        let n = graphs.len();
+        if n == 0 {
+            self.geo_node_graphs.remove(entity_id);
+        } else {
+            self.geo_node_graphs.insert(entity_id.to_string(), graphs);
+        }
+        self.datablocks.invalidate_frames();
+        Ok(n)
+    }
+
+    pub fn entity_geo_node_graphs(&self, entity_id: &str) -> &[geometry::nodes::GeometryNodeGraph] {
+        self.geo_node_graphs
+            .get(entity_id)
+            .map(Vec::as_slice)
+            .unwrap_or(&[])
+    }
+
     pub fn evaluate_geo_node_stack(
         &self,
         entity_id: &str,

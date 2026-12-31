@@ -224,6 +224,147 @@ pub async fn handle_evaluate_compositional_scene(
     }
 }
 
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GeoNodesEvalHttpRequest {
+    #[serde(default)]
+    pub graph: Option<geometry::nodes::GeometryNodeGraph>,
+    #[serde(default)]
+    pub graphs: Option<std::collections::BTreeMap<String, geometry::nodes::GeometryNodeGraph>>,
+    #[serde(default)]
+    pub part: Option<String>,
+    #[serde(default)]
+    pub time_s: f64,
+    #[serde(default)]
+    pub export_glb: bool,
+    #[serde(default)]
+    pub output_path: Option<String>,
+    #[serde(default)]
+    pub workspace_dir: Option<String>,
+}
+
+pub fn evaluate_geo_nodes_http(req: &GeoNodesEvalHttpRequest) -> Result<serde_json::Value, (StatusCode, String)> {
+    let mut graph_map: std::collections::BTreeMap<String, geometry::nodes::GeometryNodeGraph> =
+        std::collections::BTreeMap::new();
+    if let Some(ref g) = req.graph {
+        let name = req
+            .part
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("procedural_mesh")
+            .to_string();
+        graph_map.insert(name, g.clone());
+    }
+    if let Some(ref gs) = req.graphs {
+        for (k, v) in gs {
+            graph_map.insert(k.clone(), v.clone());
+        }
+    }
+    if graph_map.is_empty() {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            "[CHECK] geo-nodes/eval requires `graph` or `graphs`".to_string(),
+        ));
+    }
+    let mut scene = geometry::core::Scene::new();
+    scene.strict_manifold = false;
+    let mut external: std::collections::BTreeMap<String, geometry::core::PolyMesh> =
+        std::collections::BTreeMap::new();
+    let mut parts = Vec::with_capacity(graph_map.len());
+    for (name, graph) in &graph_map {
+        let mesh = graph
+            .evaluate_mesh_with_time(&external, req.time_s)
+            .map_err(|e| (StatusCode::BAD_REQUEST, e))?;
+        let inv = geometry::core::MeshInvariants::compute(&mesh);
+        let bb = mesh.aabb();
+        let verts = mesh.verts.len();
+        let faces = mesh.faces.len();
+        external.insert(name.clone(), mesh.clone());
+        scene
+            .set_part(name.clone(), mesh)
+            .map_err(|e| (StatusCode::UNPROCESSABLE_ENTITY, format!("{e}")))?;
+        parts.push(serde_json::json!({
+            "name": name,
+            "verts": verts,
+            "faces": faces,
+            "watertight": inv.watertight,
+            "nonManifoldEdges": inv.non_manifold_edges,
+            "boundaryEdges": inv.boundary_edges,
+            "bboxMin": [bb.min.x, bb.min.y, bb.min.z],
+            "bboxMax": [bb.max.x, bb.max.y, bb.max.z],
+        }));
+    }
+
+    let need_bytes = req.export_glb
+        || req
+            .output_path
+            .as_deref()
+            .map(str::trim)
+            .is_some_and(|s| !s.is_empty());
+    let mut glb_bytes = 0usize;
+    let mut glb_base64: Option<String> = None;
+    let mut saved_path: Option<String> = None;
+
+    if need_bytes {
+        let bytes = scene
+            .export_scene_glb_bytes(true)
+            .map_err(|e| (StatusCode::UNPROCESSABLE_ENTITY, format!("{e}")))?;
+        glb_bytes = bytes.len();
+        if let Some(rel_out) = req
+            .output_path
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            let ws_root = crate::paths::resolve_workspace_root(req.workspace_dir.as_deref())
+                .map_err(|e| (StatusCode::BAD_REQUEST, e))?;
+            let ws_str = ws_root.to_string_lossy().to_string();
+            let target = match crate::tool::path_guard::resolve_isolated_path(&ws_str, rel_out) {
+                Ok(p) if crate::paths::contains_path(&ws_root, &p) => p,
+                Ok(_) | Err(_) => {
+                    return Err((
+                        StatusCode::FORBIDDEN,
+                        format!("Export path '{rel_out}' escapes isolated workspace"),
+                    ));
+                }
+            };
+            if let Some(parent) = target.parent() {
+                std::fs::create_dir_all(parent)
+                    .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("{e}")))?;
+            }
+            std::fs::write(&target, &bytes)
+                .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, format!("{e}")))?;
+            saved_path = Some(target.to_string_lossy().to_string());
+        }
+        if req.export_glb {
+            glb_base64 = Some(BASE64_STANDARD.encode(&bytes));
+        }
+    }
+
+    Ok(serde_json::json!({
+        "ok": true,
+        "parts": parts,
+        "glbBytes": glb_bytes,
+        "glbBase64": glb_base64,
+        "outputPath": saved_path,
+    }))
+}
+
+pub async fn handle_evaluate_geo_nodes(
+    Json(req): Json<GeoNodesEvalHttpRequest>,
+) -> impl IntoResponse {
+    match tokio::task::spawn_blocking(move || evaluate_geo_nodes_http(&req)).await {
+        Ok(Ok(val)) => (StatusCode::OK, Json(val)).into_response(),
+        Ok(Err((code, err))) => (code, Json(serde_json::json!({ "ok": false, "error": err }))).into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "ok": false, "error": format!("geo-nodes eval task failed: {e}") })),
+        )
+            .into_response(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -294,5 +435,38 @@ mod tests {
         };
         let resp2 = sample_motion_document(&req2).expect("sample motion document 2");
         assert!((resp2["anim"]["poseChannels"]["legL"].as_f64().expect("legL f64") - 5.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn evaluate_geo_nodes_http_builds_procedural_glb_and_enforces_isolation() {
+        let req_json = serde_json::json!({
+            "graph": {
+                "nodes": {
+                    "a": { "kind": "quad_sphere", "radius": 0.08, "subdivisions": 2 },
+                    "b_raw": { "kind": "quad_sphere", "radius": 0.06, "subdivisions": 2 },
+                    "b": { "kind": "transform", "input": "b_raw", "translate": [0.0, 0.0, -0.05] },
+                    "u": { "kind": "smooth_boolean", "a": "a", "b": "b", "op": "union", "blend": 0.02, "voxel_size": 0.01 }
+                },
+                "outputNode": "u"
+            },
+            "exportGlb": true
+        });
+        let req: GeoNodesEvalHttpRequest = serde_json::from_value(req_json).expect("parse req");
+        let resp = evaluate_geo_nodes_http(&req).expect("eval procedural graph");
+        assert_eq!(resp["ok"], serde_json::json!(true));
+        assert!(resp["glbBytes"].as_u64().unwrap_or(0) > 500);
+        assert_eq!(resp["parts"][0]["watertight"], serde_json::json!(true));
+
+        let bad_json = serde_json::json!({
+            "graph": {
+                "nodes": { "a": { "kind": "quad_sphere", "radius": 0.05, "subdivisions": 1 } },
+                "outputNode": "a"
+            },
+            "outputPath": "../../escape.glb",
+            "workspaceDir": std::env::temp_dir().to_string_lossy().to_string()
+        });
+        let bad_req: GeoNodesEvalHttpRequest = serde_json::from_value(bad_json).expect("parse bad req");
+        let err = evaluate_geo_nodes_http(&bad_req).expect_err("escape path must fail");
+        assert_eq!(err.0, StatusCode::FORBIDDEN);
     }
 }

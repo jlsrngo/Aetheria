@@ -822,8 +822,8 @@ pub fn render_viewport_frame(req: &ViewportRenderRequest) -> Result<ViewportRend
                             0.0,
                         )
                     } else if mode == ViewportRenderMode::Clay {
-                        let clay = [0.76, 0.69, 0.63, 1.0];
-                        let clay_shadow = [0.24, 0.21, 0.19, 1.0];
+                        let clay = [0.48, 0.49, 0.51, 1.0];
+                        let clay_shadow = [0.14, 0.15, 0.17, 1.0];
                         (
                             clay,
                             clay_shadow,
@@ -831,8 +831,8 @@ pub fn render_viewport_frame(req: &ViewportRenderRequest) -> Result<ViewportRend
                             0.0,
                             None,
                             DrawKind::ToonNoOutline,
-                            0.85,
-                            0.0,
+                            0.38,
+                            0.08,
                         )
                     } else if mode == ViewportRenderMode::Pbr {
                         let soft_shadow = [
@@ -886,6 +886,11 @@ pub fn render_viewport_frame(req: &ViewportRenderRequest) -> Result<ViewportRend
                             prim.metallic,
                         )
                     };
+                let pbr_mode_flag = if mode == ViewportRenderMode::Clay && !req.silhouette_mode {
+                    2.0
+                } else {
+                    1.0
+                };
                 draw_items.push(DrawItem {
                     mesh_key: prim.mesh_key,
                     model: prim.model,
@@ -905,7 +910,7 @@ pub fn render_viewport_frame(req: &ViewportRenderRequest) -> Result<ViewportRend
                         rough,
                         metal,
                         if prim.alpha_blend { 1.0 } else { 0.0 },
-                        1.0,
+                        pbr_mode_flag,
                     ],
                     emissive_factor: if req.silhouette_mode {
                         [0.0, 0.0, 0.0]

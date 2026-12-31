@@ -3,6 +3,7 @@ mod args;
 mod definition;
 mod dispatch;
 mod forma;
+mod geo_nodes;
 pub mod model_reviewer;
 pub mod reference_analyzer;
 mod unified_character;

@@ -286,5 +286,32 @@ kept = box_src | shrinkwrap(target=head, offset=0.002, dir=(0,1,0), preserve_thi
     assert!(MeshInvariants::compute(kept).watertight);
 }
 
+#[test]
+fn head_form_and_tapered_tube_evaluate_via_forma_pipe() {
+    let script = r#"
+h_oval = head_form(height=0.24, jaw_width=0.70, chin_width=0.34, eye_line=0.50, nose_projection=0.075, lip_fullness=0.022)
+h_broad = head_form(height=0.24, width_ratio=0.88, depth_ratio=0.88, jaw_width=0.84, chin_width=0.58, cheek_fullness=0.38, eye_line=0.40, nose_projection=0.038, lip_fullness=0.010, mouth_curve=0.65)
+eye_pos = head_landmark("eye_l", height=0.24, jaw_width=0.70, chin_width=0.34, eye_line=0.50)
+frame = surface_frame(target=h_oval, at=(0.04, -0.15, 0.0), dir=(0,1,0), offset=0.002)
+marker = quadsphere(radius=0.008, sub=1) | rot(frame[2]) | move(frame[0][0], eye_pos[1], eye_pos[2])
+tapered = tube(points=bezier(points=[(-0.04,0.0,0.0),(0.0,0.0,0.012),(0.04,0.0,0.0)], segs=8), r=0.004, r_start=0.001, r_end=0.0008, mid_scale=1.25, aspect=0.7, segs=8)
+"#;
+    let mut scene = Scene::new();
+    let res = eval_script(&mut scene, Dialect::Pipe, script);
+    assert!(res.is_ok(), "unexpected error: {:?}", res.err());
+
+    let h_oval = scene.get_part("h_oval").expect("h_oval");
+    let inv = MeshInvariants::compute(h_oval);
+    assert!(inv.watertight && inv.consistent_winding && inv.non_manifold_edges == 0);
+    assert!(h_oval.faces.iter().all(|f| f.verts.len() == 4));
+
+    let h_broad = scene.get_part("h_broad").expect("h_broad");
+    assert!(MeshInvariants::compute(h_broad).watertight);
+    assert!(h_broad.aabb().size().x > h_oval.aabb().size().x);
+
+    let tapered = scene.get_part("tapered").expect("tapered");
+    assert!(MeshInvariants::compute(tapered).watertight);
+}
+
 
 

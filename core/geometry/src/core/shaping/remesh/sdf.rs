@@ -213,13 +213,13 @@ pub fn sdf_boolean_blend(
     } else {
         (diag / 44.0).min(smooth_k * 0.40).max(max_span / 96.0)
     };
-    if max_span / h > 104.0 {
-        h = max_span / 104.0;
+    if max_span / h > 152.0 {
+        h = max_span / 152.0;
     }
 
-    let nx = ((span_x / h).ceil() as usize + 4).clamp(6, 112);
-    let ny = ((span_y / h).ceil() as usize + 4).clamp(6, 112);
-    let nz = ((span_z / h).ceil() as usize + 4).clamp(6, 112);
+    let nx = ((span_x / h).ceil() as usize + 4).clamp(6, 160);
+    let ny = ((span_y / h).ceil() as usize + 4).clamp(6, 160);
+    let nz = ((span_z / h).ceil() as usize + 4).clamp(6, 160);
     let center = bb.center();
     let origin = Vec3::new(
         center.x - 0.5 * (nx - 1) as f64 * h,
@@ -249,7 +249,75 @@ pub fn sdf_boolean_blend(
     Ok(out)
 }
 
-#[allow(clippy::too_many_arguments)]
+pub fn sdf_smooth_union_many(
+    meshes: &[&PolyMesh],
+    smooth_k: f64,
+    voxel_size: f64,
+    op_id: u32,
+) -> Result<PolyMesh, String> {
+    if meshes.is_empty() {
+        return Err("sdf_smooth_union_many: empty input list".into());
+    }
+    if meshes.len() == 1 {
+        return Ok(meshes[0].clone());
+    }
+    if meshes.iter().any(|m| m.faces.is_empty()) {
+        return Err("sdf_smooth_union_many: empty input mesh".into());
+    }
+    let k = if smooth_k.is_finite() && smooth_k > 0.0 {
+        smooth_k
+    } else {
+        1e-5
+    };
+    let mut bb = meshes[0].aabb();
+    for m in &meshes[1..] {
+        let mb = m.aabb();
+        bb.min = Vec3::new(bb.min.x.min(mb.min.x), bb.min.y.min(mb.min.y), bb.min.z.min(mb.min.z));
+        bb.max = Vec3::new(bb.max.x.max(mb.max.x), bb.max.y.max(mb.max.y), bb.max.z.max(mb.max.z));
+    }
+    let sz = bb.size();
+    let diag = sz.len().max(1e-4);
+    let pad = k * 1.25;
+    let span_x = sz.x + 2.0 * pad;
+    let span_y = sz.y + 2.0 * pad;
+    let span_z = sz.z + 2.0 * pad;
+    let max_span = span_x.max(span_y).max(span_z);
+
+    let mut h = if voxel_size.is_finite() && voxel_size > 1e-5 {
+        voxel_size
+    } else {
+        (diag / 44.0).min(k * 0.40).max(max_span / 96.0)
+    };
+    if max_span / h > 152.0 {
+        h = max_span / 152.0;
+    }
+
+    let nx = ((span_x / h).ceil() as usize + 4).clamp(6, 160);
+    let ny = ((span_y / h).ceil() as usize + 4).clamp(6, 160);
+    let nz = ((span_z / h).ceil() as usize + 4).clamp(6, 160);
+    let center = bb.center();
+    let origin = Vec3::new(
+        center.x - 0.5 * (nx - 1) as f64 * h,
+        center.y - 0.5 * (ny - 1) as f64 * h,
+        center.z - 0.5 * (nz - 1) as f64 * h,
+    );
+    let band = k + 2.5 * h;
+
+    let mut phi = rasterize_narrow_band_sdf(meshes[0], origin, nx, ny, nz, h, band);
+    for m in &meshes[1..] {
+        let dm = rasterize_narrow_band_sdf(m, origin, nx, ny, nz, h, band);
+        for i in 0..phi.len() {
+            phi[i] = sdf_smin(phi[i], dm[i], k);
+        }
+    }
+
+    let mut out = extract_sdf_surface_nets(&mut phi, origin, nx, ny, nz, h, "sdf_union_all", 2, op_id)?;
+    out.materials = meshes[0].materials.clone();
+    out.smooth_angle_deg = Some(meshes[0].smooth_angle_deg.unwrap_or(80.0).max(60.0));
+    Ok(out)
+}
+
+#[expect(clippy::too_many_arguments, reason = "SDF grid dimensions and extraction options")]
 pub(crate) fn extract_sdf_surface_nets(
     phi: &mut [f64],
     origin: Vec3,
@@ -539,7 +607,7 @@ fn sample_trilinear(
     Some(c0 + (c1 - c0) * tz)
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(clippy::too_many_arguments, reason = "isosurface projection grid and step parameters")]
 fn project_verts_to_isosurface(
     mesh: &mut PolyMesh,
     phi: &[f64],

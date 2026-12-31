@@ -1961,6 +1961,37 @@ pub(crate) fn deform_sculpt_inner(
                 params.brush_color.unwrap_or([1.0, 0.0, 0.0, 1.0]),
             );
         }
+        SculptMode::Rake => {
+            let t_hint = if dir.len_sq() > 1e-12 { dir.normalized() } else { Vec3::X };
+            let teeth = if params.rake_teeth >= 2 {
+                params.rake_teeth.min(16) as f64
+            } else {
+                5.0
+            };
+            for &i in &affected {
+                let v = out.verts[i];
+                let d = (v - center).len();
+                if d < radius {
+                    let n = normals[i];
+                    let t_proj = t_hint - n * t_hint.dot(n);
+                    let t_dir = if t_proj.len_sq() > 1e-12 {
+                        t_proj.normalized()
+                    } else {
+                        orthogonal_tangent(n, Vec3::Z)
+                    };
+                    let b_dir = t_dir.cross(n).normalized();
+                    let lat = (v - center).dot(b_dir) / radius;
+                    let cw = (std::f64::consts::PI * teeth * lat).cos();
+                    let groove = if cw < 0.0 {
+                        -0.82 * (-cw).powf(0.75)
+                    } else {
+                        0.28 * cw.powf(0.85)
+                    };
+                    let w = falloff.evaluate_hardness(d, radius, params.hardness);
+                    out.verts[i] = v + n * (strength * w * groove);
+                }
+            }
+        }
     }
     Ok(out)
 }

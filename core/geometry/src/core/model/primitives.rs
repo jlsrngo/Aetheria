@@ -8,6 +8,7 @@ use std::f64::consts::PI;
 pub mod basic;
 pub mod extra;
 pub mod hair_lock;
+pub mod head_form;
 pub mod loft_refine;
 pub mod nurbs_patch;
 pub mod pleat_ring;
@@ -26,6 +27,7 @@ pub use basic::{
 };
 pub use extra::{make_monkey, make_quadsphere};
 pub use hair_lock::{make_hair_lock, HairLockParams};
+pub use head_form::{deform_head_unit_point, head_landmark, make_head_form, HeadFormParams};
 pub use nurbs_patch::{make_nurbs_patch, make_nurbs_patch_ex, NurbsPatchOptions};
 pub use pleat_ring::{make_pleat_ring, PleatProfile, PleatRingParams};
 pub use poly_mesh::make_poly_mesh;
@@ -39,7 +41,7 @@ pub use ttf_text::{
 pub use thread_sweep::{make_sweep, make_thread, thread_ring_count};
 pub use tube_loft::{
     make_arc_tube, make_extrude_2d, make_loft, make_loft_exact, make_loft_ext,
-    make_loft_ext_with_budget, make_loft_smooth, make_pipe, make_tube,
+    make_loft_ext_with_budget, make_loft_smooth, make_pipe, make_tube, make_tube_ex,
 };
 pub(crate) use thread_sweep::add_sweep_rings;
 pub use thread_sweep::{THREAD_MAX_RINGS, THREAD_RINGS_PER_PITCH};

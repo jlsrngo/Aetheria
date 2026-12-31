@@ -908,6 +908,25 @@ impl GeometryNodeGraph {
             GeoNodeKind::EdgeVertices { .. } => {
                 set_mesh_normal::eval_edge_vertices(self, node_id, kind, external, visiting, cache)
             }
+            GeoNodeKind::QuadSphere { .. }
+            | GeoNodeKind::HeadForm(_)
+            | GeoNodeKind::TaperedTube { .. }
+            | GeoNodeKind::SmoothBoolean { .. }
+            | GeoNodeKind::MirrorMesh { .. }
+            | GeoNodeKind::EllipsoidRecess { .. }
+            | GeoNodeKind::SculptOp { .. }
+            | GeoNodeKind::Shrinkwrap { .. }
+            | GeoNodeKind::ModifierStack { .. }
+            | GeoNodeKind::SmoothUnion { .. }
+            | GeoNodeKind::SurfaceTube { .. }
+            | GeoNodeKind::PlaceOnSurface { .. }
+            | GeoNodeKind::SurfaceRecess { .. }
+            | GeoNodeKind::SurfaceRibbon { .. }
+            | GeoNodeKind::StrandCluster { .. }
+            | GeoNodeKind::PlaneTrim { .. }
+            | GeoNodeKind::SurfaceSculpt { .. } => {
+                eval_organic::eval_organic_node(self, node_id, kind, external, visiting, cache)
+            }
         };
         let result = result?;
 

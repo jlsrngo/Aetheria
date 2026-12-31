@@ -335,6 +335,63 @@ impl<'a> Parser<'a> {
                 .unwrap_or(p);
                 return Ok(Val::List(vec![Val::Num(q.x), Val::Num(q.y), Val::Num(q.z)]));
             }
+            "surface_frame" => {
+                let target_v = kw
+                    .get("target")
+                    .or_else(|| kw.get("other"))
+                    .or_else(|| pos.first())
+                    .cloned()
+                    .ok_or(format!("{ctx}: surface_frame requires target=<mesh>"))?;
+                let target = self.mesh_or_union(target_v, &ctx)?;
+                let p = kw
+                    .get("at")
+                    .or_else(|| kw.get("point"))
+                    .or_else(|| pos.get(1))
+                    .ok_or(format!("{ctx}: surface_frame requires at=(x,y,z)"))?
+                    .as_vec3(&ctx)?;
+                let offset = kw
+                    .get("offset")
+                    .or_else(|| pos.get(2))
+                    .map(|v| v.as_num(&ctx))
+                    .transpose()?
+                    .unwrap_or(0.0);
+                let max_dist = kw
+                    .get("max_dist")
+                    .or_else(|| kw.get("dist"))
+                    .map(|v| v.as_num(&ctx))
+                    .transpose()?
+                    .unwrap_or(0.0);
+                let ray_dir = kw.get("dir").map(|v| v.as_vec3(&ctx)).transpose()?;
+                let bvh = crate::core::queries::bvh::MeshBvh::build(&target);
+                let diag = target.aabb().size().len();
+                let (pt, n) = crate::core::shaping::surfaces::project_point_to_mesh(
+                    &bvh, diag, p, offset, max_dist, ray_dir,
+                )
+                .unwrap_or((p, Vec3::new(0.0, -1.0, 0.0)));
+                let nn = if n.len_sq() > 1e-12 {
+                    n.normalized()
+                } else {
+                    Vec3::new(0.0, -1.0, 0.0)
+                };
+                let rx = (-nn.z.atan2(nn.x.hypot(nn.y))).to_degrees();
+                let rz = (nn.x.atan2(-nn.y)).to_degrees();
+                return Ok(Val::List(vec![
+                    Val::List(vec![Val::Num(pt.x), Val::Num(pt.y), Val::Num(pt.z)]),
+                    Val::List(vec![Val::Num(nn.x), Val::Num(nn.y), Val::Num(nn.z)]),
+                    Val::List(vec![Val::Num(rx), Val::Num(0.0), Val::Num(rz)]),
+                ]));
+            }
+            "head_landmark" => {
+                let lm_name = kw
+                    .get("name")
+                    .or_else(|| pos.first())
+                    .ok_or(format!("{ctx}: head_landmark requires name"))?
+                    .as_str(&ctx)?;
+                let params = parse_head_form_params(&kw, None, &ctx)?;
+                let q = crate::core::primitives::head_landmark(&params, lm_name)
+                    .map_err(|e| format!("{ctx}: {e}"))?;
+                return Ok(Val::List(vec![Val::Num(q.x), Val::Num(q.y), Val::Num(q.z)]));
+            }
             "nurbs" | "bspline" => {
                 let ctrl = kw
                     .get("points")
@@ -1116,6 +1173,19 @@ impl<'a> Parser<'a> {
                 crate::core::primitives::make_quadsphere(r, sub, op_id)
                     .map_err(|e| format!("{ctx}: {e}"))?
             }
+            "head_form" => {
+                let mut params = parse_head_form_params(&kw, pos.first(), &ctx)?;
+                if let Some(v) = kw
+                    .get("sub")
+                    .or_else(|| kw.get("subdivs"))
+                    .or_else(|| kw.get("subdivisions"))
+                {
+                    params.sub = whole_count(v.as_num(&ctx)?, &ctx)?;
+                    warn_if_clamped(self.scene, "head_form", "sub", params.sub, 3, 5);
+                }
+                crate::core::primitives::make_head_form(&params, op_id)
+                    .map_err(|e| format!("{ctx}: {e}"))?
+            }
             "conformal_patch" => {
                 use crate::core::shaping::surfaces::make_conformal_spherical_patch;
                 let r = get_num_any(0, &["r", "radius"], Some(1.0))?;
@@ -1233,6 +1303,28 @@ impl<'a> Parser<'a> {
                     .ok_or(format!("{ctx}: missing points"))?
                     .as_vec3_list(&ctx)?;
                 let r = get_num_any(1, &["r", "radius"], Some(0.08))?;
+                let r_start = kw
+                    .get("r_start")
+                    .or_else(|| kw.get("r0"))
+                    .map(|v| v.as_num(&ctx))
+                    .transpose()?
+                    .unwrap_or(r);
+                let r_end = kw
+                    .get("r_end")
+                    .or_else(|| kw.get("r1"))
+                    .map(|v| v.as_num(&ctx))
+                    .transpose()?
+                    .unwrap_or(r);
+                let mid_scale = kw
+                    .get("mid_scale")
+                    .map(|v| v.as_num(&ctx))
+                    .transpose()?
+                    .unwrap_or(1.0);
+                let aspect = kw
+                    .get("aspect")
+                    .map(|v| v.as_num(&ctx))
+                    .transpose()?
+                    .unwrap_or(1.0);
                 let segs = whole_count(get_num_any(2, &["segs", "segments"], Some(12.0))?, &ctx)?;
                 warn_if_clamped(self.scene, "tube", "segs", segs, 6, 64);
                 let closed = kw
@@ -1240,8 +1332,10 @@ impl<'a> Parser<'a> {
                     .map(|v| v.as_bool(&ctx))
                     .transpose()?
                     .unwrap_or(false);
-                crate::core::primitives::make_tube(&pts, r, segs, closed, op_id)
-                    .map_err(|e| format!("{ctx}: {e}"))?
+                crate::core::primitives::make_tube_ex(
+                    &pts, r, r_start, r_end, mid_scale, aspect, segs, closed, op_id,
+                )
+                .map_err(|e| format!("{ctx}: {e}"))?
             }
             "extrude2d" => {
                 let pts = kw
@@ -1694,4 +1788,49 @@ impl<'a> Parser<'a> {
         }
         Ok(Val::Mesh(mesh))
     }
+}
+
+fn parse_head_form_params(
+    kw: &HashMap<String, Val>,
+    pos_height: Option<&Val>,
+    ctx: &str,
+) -> Result<crate::core::primitives::HeadFormParams, String> {
+    let mut params = crate::core::primitives::HeadFormParams::default();
+    let num = |k: &str, d: f64| -> Result<f64, String> {
+        kw.get(k)
+            .map(|v| v.as_num(ctx))
+            .transpose()
+            .map(|o| o.unwrap_or(d))
+    };
+    params.height = match kw.get("height").or(pos_height) {
+        Some(v) => v.as_num(ctx)?,
+        None => params.height,
+    };
+    params.width_ratio = num("width_ratio", params.width_ratio)?;
+    params.depth_ratio = num("depth_ratio", params.depth_ratio)?;
+    params.cranium_ratio = num("cranium_ratio", params.cranium_ratio)?;
+    params.jaw_width = num("jaw_width", params.jaw_width)?;
+    params.chin_width = num("chin_width", params.chin_width)?;
+    params.chin_height = num("chin_height", params.chin_height)?;
+    params.jaw_angle_z = num("jaw_angle_z", params.jaw_angle_z)?;
+    params.cheek_fullness = num("cheek_fullness", params.cheek_fullness)?;
+    params.face_flatness = num("face_flatness", params.face_flatness)?;
+    params.brow_prominence = num("brow_prominence", params.brow_prominence)?;
+    params.eye_line = num("eye_line", params.eye_line)?;
+    params.eye_spacing = num("eye_spacing", params.eye_spacing)?;
+    params.socket_depth = num("socket_depth", params.socket_depth)?;
+    params.socket_width = num("socket_width", params.socket_width)?;
+    params.socket_height = num("socket_height", params.socket_height)?;
+    params.nose_length = num("nose_length", params.nose_length)?;
+    params.nose_projection = num("nose_projection", params.nose_projection)?;
+    params.nose_width = num("nose_width", params.nose_width)?;
+    params.mouth_line = num("mouth_line", params.mouth_line)?;
+    params.mouth_width = num("mouth_width", params.mouth_width)?;
+    params.lip_fullness = num("lip_fullness", params.lip_fullness)?;
+    params.mouth_curve = num("mouth_curve", params.mouth_curve)?;
+    params.ear_line = num("ear_line", params.ear_line)?;
+    if let Some(v) = kw.get("sculpt_features") {
+        params.sculpt_features = v.as_bool(ctx)?;
+    }
+    Ok(params)
 }

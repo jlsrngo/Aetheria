@@ -74,6 +74,10 @@ pub fn router() -> Router {
             post(engine_routes::handle_post_motion_sample),
         )
         .route(
+            "/api/studio/geo-nodes/eval",
+            post(engine_routes::handle_evaluate_geo_nodes),
+        )
+        .route(
             "/api/get-static-files",
             post(assets::handle_get_static_files).get(assets::handle_get_static_files),
         )

@@ -1,7 +1,58 @@
 
 use crate::math::Vec3;
 use crate::mesh::PolyMesh;
+use std::cell::RefCell;
 use std::f64::consts::PI;
+use std::sync::Arc;
+
+fn mesh_bvh_fingerprint(mesh: &PolyMesh) -> (u64, u64) {
+    let mut h1: u64 = 0xcbf2_9ce4_8422_2325 ^ (mesh.verts.len() as u64);
+    let mut h2: u64 = 0x1000_0000_01b3_u64.wrapping_mul(mesh.faces.len() as u64 + 1);
+    for v in &mesh.verts {
+        let bx = v.x.to_bits();
+        let by = v.y.to_bits();
+        let bz = v.z.to_bits();
+        h1 = (h1 ^ bx).wrapping_mul(0x0000_0100_0000_01b3);
+        h1 = (h1 ^ by).wrapping_mul(0x0000_0100_0000_01b3);
+        h1 = (h1 ^ bz).wrapping_mul(0x0000_0100_0000_01b3);
+        h2 = h2.rotate_left(7) ^ bx.wrapping_add(by.rotate_left(21)).wrapping_add(bz.rotate_left(43));
+    }
+    for f in &mesh.faces {
+        h2 = (h2 ^ (f.verts.len() as u64)).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+        for &vi in &f.verts {
+            h2 = h2.rotate_left(5) ^ (vi as u64);
+        }
+    }
+    (h1, h2)
+}
+
+fn cached_mesh_bvh(mesh: &PolyMesh) -> Arc<crate::core::queries::bvh::MeshBvh> {
+    type Entry = (u64, u64, usize, usize, Arc<crate::core::queries::bvh::MeshBvh>);
+    thread_local! {
+        static CACHE: RefCell<Vec<Entry>> = const { RefCell::new(Vec::new()) };
+    }
+    let (h1, h2) = mesh_bvh_fingerprint(mesh);
+    let nv = mesh.verts.len();
+    let nf = mesh.faces.len();
+    CACHE.with(|cell| {
+        let mut list = cell.borrow_mut();
+        if let Some(pos) = list
+            .iter()
+            .position(|e| e.0 == h1 && e.1 == h2 && e.2 == nv && e.3 == nf)
+        {
+            let entry = list.remove(pos);
+            let arc = Arc::clone(&entry.4);
+            list.insert(0, entry);
+            return arc;
+        }
+        let bvh = Arc::new(crate::core::queries::bvh::MeshBvh::build(mesh));
+        list.insert(0, (h1, h2, nv, nf, Arc::clone(&bvh)));
+        if list.len() > 8 {
+            list.truncate(8);
+        }
+        bvh
+    })
+}
 
 pub fn make_capsule(
     rx: f64,
@@ -574,7 +625,7 @@ pub fn project_curve_to_mesh(
     if points.is_empty() || target.verts.is_empty() || target.faces.is_empty() {
         return points.to_vec();
     }
-    let bvh = crate::core::queries::bvh::MeshBvh::build(target);
+    let bvh = cached_mesh_bvh(target);
     let diag = target.aabb().size().len();
     points
         .iter()
@@ -603,10 +654,10 @@ pub fn deform_mesh_shrinkwrap(
     if w <= 0.0 {
         return out;
     }
-    let bvh = crate::core::queries::bvh::MeshBvh::build(target);
+    let bvh = cached_mesh_bvh(target);
     let diag = target.aabb().size().len();
     let self_bvh = if preserve_thickness {
-        Some(crate::core::queries::bvh::MeshBvh::build(mesh))
+        Some(cached_mesh_bvh(mesh))
     } else {
         None
     };
@@ -707,59 +758,380 @@ pub fn deform_halfspace_profile(
     out
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::invariants::MeshInvariants;
-
-    #[test]
-    fn capsule_and_tapered_capsule_are_watertight_with_uvs() {
-        let cap = make_capsule(0.25, 0.2, 1.2, 18, 5, true, 1);
-        let inv = MeshInvariants::compute(&cap);
-        assert!(inv.watertight, "capsule must be watertight: {inv:?}");
-        assert!(cap.faces.iter().all(|f| f.uvs.len() == f.verts.len()));
-
-        let limb = make_tapered_capsule(0.52, 0.44, 1.0, 16, 4, 2);
-        let inv2 = MeshInvariants::compute(&limb);
-        assert!(inv2.watertight, "tapered capsule must be watertight: {inv2:?}");
-        let bb = limb.aabb();
-        assert!(bb.min.z >= -1e-6 && bb.max.z <= 1.0 + 1e-6, "limb z bounds={:?}", bb);
+pub fn resolve_bbox_point(target: &PolyMesh, p: Vec3, bbox_relative: bool) -> Vec3 {
+    if !bbox_relative || target.verts.is_empty() {
+        return p;
     }
-
-    #[test]
-    fn open_sheet_conformal_patch_and_dynamic_ribbon_work() {
-        let mut grid = Vec::new();
-        for r in 0..4 {
-            let mut row = Vec::new();
-            for c in 0..5 {
-                row.push(Vec3::new(c as f64 * 0.2, r as f64 * 0.2, 0.0));
-            }
-            grid.push(row);
-        }
-        let sheet = make_open_sheet(&grid, false, 1).expect("open sheet");
-        assert_eq!(sheet.verts.len(), 20);
-        assert_eq!(sheet.faces.len(), 12);
-        assert!(sheet.faces.iter().all(|f| f.uvs.len() == 4));
-
-        let patch = make_conformal_spherical_patch(1.0, 0.9, 0.75, 12, 12, 1.014, 2);
-        assert_eq!(patch.faces.len(), 144);
-        assert!(patch.verts.iter().all(|v| v.y < 0.0), "patch should face -Y (Z-up forward)");
-
-        let nodes = vec![
-            Vec3::new(0.0, 0.0, 1.0),
-            Vec3::new(0.0, 0.3, 0.7),
-            Vec3::new(0.0, 0.6, 0.4),
-            Vec3::new(0.0, 0.9, 0.1),
-        ];
-        let widths = vec![0.12, 0.10, 0.08, 0.06];
-        let mut ribbon = make_ribbon_from_chain(&nodes, &widths, 0.02, Vec3::new(0.0, -1.0, 0.0), 3)
-            .expect("ribbon");
-        let inv = MeshInvariants::compute(&ribbon);
-        assert!(inv.watertight, "ribbon must be watertight: {inv:?}");
-
-        let moved_nodes: Vec<Vec3> = nodes.iter().map(|p| *p + Vec3::new(0.15, 0.0, 0.0)).collect();
-        update_ribbon_from_chain_in_place(&mut ribbon, &moved_nodes, &widths, 0.02, Vec3::new(0.0, -1.0, 0.0))
-            .expect("in-place update");
-        assert!(ribbon.aabb().center().x > 0.1);
-    }
+    let bb = target.aabb();
+    let c = bb.center();
+    let h = (bb.max - bb.min) * 0.5;
+    Vec3::new(c.x + p.x * h.x, c.y + p.y * h.y, c.z + p.z * h.z)
 }
+
+pub fn subdivide_polyline_pinned(points: &[Vec3], iterations: usize, closed: bool) -> Vec<Vec3> {
+    let iters = iterations.min(4);
+    if iters == 0 || points.len() < 3 {
+        return points.to_vec();
+    }
+    let mut cur = points.to_vec();
+    for _ in 0..iters {
+        let n = cur.len();
+        if n < 3 || n > 120 {
+            break;
+        }
+        let mut next = Vec::with_capacity(n * 2);
+        if closed {
+            for i in 0..n {
+                let a = cur[i];
+                let b = cur[(i + 1) % n];
+                next.push(a * 0.75 + b * 0.25);
+                next.push(a * 0.25 + b * 0.75);
+            }
+        } else {
+            next.push(cur[0]);
+            for i in 0..(n - 1) {
+                let a = cur[i];
+                let b = cur[i + 1];
+                next.push(a * 0.75 + b * 0.25);
+                next.push(a * 0.25 + b * 0.75);
+            }
+            next.push(cur[n - 1]);
+        }
+        cur = next;
+    }
+    cur
+}
+
+fn rotate_vec_to_dir(v: Vec3, from_n: Vec3, to_n: Vec3) -> Vec3 {
+    let dot = from_n.dot(to_n).clamp(-1.0, 1.0);
+    if dot > 1.0 - 1e-9 {
+        return v;
+    }
+    if dot < -1.0 + 1e-9 {
+        let ortho = if from_n.x.abs() < 0.9 {
+            Vec3::X.cross(from_n).normalized()
+        } else {
+            Vec3::Y.cross(from_n).normalized()
+        };
+        return ortho * (2.0 * v.dot(ortho)) - v;
+    }
+    let axis = from_n.cross(to_n).normalized();
+    let angle = dot.acos();
+    let (s, c) = angle.sin_cos();
+    v * c + axis.cross(v) * s + axis * (axis.dot(v) * (1.0 - c))
+}
+
+fn place_single_on_surface(
+    mesh: &PolyMesh,
+    bvh: &crate::core::queries::bvh::MeshBvh,
+    target_diag: f64,
+    anchor: Vec3,
+    offset: f64,
+    max_dist: f64,
+    ray_dir: Option<Vec3>,
+    align_normal: bool,
+    align_axis: Vec3,
+) -> PolyMesh {
+    let mut out = mesh.clone();
+    let (hit_pos, hit_n) = project_point_to_mesh(bvh, target_diag, anchor, offset, max_dist, ray_dir)
+        .unwrap_or((anchor, Vec3::new(0.0, -1.0, 0.0)));
+    let from_n = if align_axis.len_sq() > 1e-12 {
+        align_axis.normalized()
+    } else {
+        Vec3::new(0.0, -1.0, 0.0)
+    };
+    let to_n = if hit_n.len_sq() > 1e-12 {
+        hit_n.normalized()
+    } else {
+        from_n
+    };
+    for v in &mut out.verts {
+        let rotated = if align_normal {
+            rotate_vec_to_dir(*v, from_n, to_n)
+        } else {
+            *v
+        };
+        *v = rotated + hit_pos;
+    }
+    out
+}
+
+pub fn place_mesh_on_surface(
+    mesh: &PolyMesh,
+    target: &PolyMesh,
+    at: Vec3,
+    bbox_relative: bool,
+    ray_dir: Option<Vec3>,
+    offset: f64,
+    align_normal: bool,
+    align_axis: Vec3,
+    mirror_x: bool,
+    max_dist: f64,
+) -> PolyMesh {
+    if mesh.verts.is_empty() || target.verts.is_empty() || target.faces.is_empty() {
+        return mesh.clone();
+    }
+    let bvh = cached_mesh_bvh(target);
+    let diag = target.aabb().size().len();
+    let anchor = resolve_bbox_point(target, at, bbox_relative);
+    let mut out = place_single_on_surface(
+        mesh,
+        &bvh,
+        diag,
+        anchor,
+        offset,
+        max_dist,
+        ray_dir,
+        align_normal,
+        align_axis,
+    );
+    if mirror_x && at.x.abs() > 1e-7 {
+        let mir_at = Vec3::new(-at.x, at.y, at.z);
+        let mir_anchor = resolve_bbox_point(target, mir_at, bbox_relative);
+        let mir_ray = ray_dir.map(|d| Vec3::new(-d.x, d.y, d.z));
+        let mut mir_src = mesh.clone();
+        for v in &mut mir_src.verts {
+            v.x = -v.x;
+        }
+        for f in &mut mir_src.faces {
+            f.verts.reverse();
+            if !f.uvs.is_empty() {
+                f.uvs.reverse();
+            }
+        }
+        let mir_placed = place_single_on_surface(
+            &mir_src,
+            &bvh,
+            diag,
+            mir_anchor,
+            offset,
+            max_dist,
+            mir_ray,
+            align_normal,
+            Vec3::new(-align_axis.x, align_axis.y, align_axis.z),
+        );
+        out.append_mesh(&mir_placed);
+    }
+    out
+}
+
+fn project_curve_to_mesh_ramped(
+    target: &PolyMesh,
+    points: &[Vec3],
+    off_start: f64,
+    off_end: f64,
+    max_dist: f64,
+    ray_dir: Option<Vec3>,
+) -> Vec<Vec3> {
+    if points.is_empty() || target.verts.is_empty() || target.faces.is_empty() {
+        return points.to_vec();
+    }
+    let bvh = cached_mesh_bvh(target);
+    let diag = target.aabb().size().len();
+    let n = points.len();
+    points
+        .iter()
+        .enumerate()
+        .map(|(i, &p)| {
+            let t = if n <= 1 {
+                0.0
+            } else {
+                (i as f64) / ((n - 1) as f64)
+            };
+            let off = off_start + (off_end - off_start) * t;
+            project_point_to_mesh(&bvh, diag, p, off, max_dist, ray_dir)
+                .map(|(q, _)| q)
+                .unwrap_or(p)
+        })
+        .collect()
+}
+
+fn fair_and_decimate_curve(points: &[Vec3], closed: bool, max_r: f64) -> Vec<Vec3> {
+    if points.len() <= 2 {
+        return points.to_vec();
+    }
+    let mut cur = points.to_vec();
+    for _ in 0..2 {
+        let n = cur.len();
+        let mut next = cur.clone();
+        if closed {
+            for i in 0..n {
+                let prev = cur[(i + n - 1) % n];
+                let mid = cur[i];
+                let nxt = cur[(i + 1) % n];
+                next[i] = mid * 0.5 + (prev + nxt) * 0.25;
+            }
+        } else {
+            for i in 1..(n - 1) {
+                next[i] = cur[i] * 0.5 + (cur[i - 1] + cur[i + 1]) * 0.25;
+            }
+        }
+        cur = next;
+    }
+    let min_seg = (max_r * 0.55).max(1e-4);
+    let min_seg_sq = min_seg * min_seg;
+    if closed {
+        let mut out = Vec::with_capacity(cur.len());
+        out.push(cur[0]);
+        for &p in &cur[1..] {
+            if (p - *out.last().unwrap()).len_sq() >= min_seg_sq {
+                out.push(p);
+            }
+        }
+        if out.len() >= 3 && (*out.last().unwrap() - out[0]).len_sq() < min_seg_sq {
+            out.pop();
+        }
+        if out.len() >= 3 {
+            return out;
+        }
+        return cur;
+    }
+    let end_pt = *cur.last().unwrap();
+    let mut out = Vec::with_capacity(cur.len());
+    out.push(cur[0]);
+    for &p in &cur[1..(cur.len() - 1)] {
+        if (p - *out.last().unwrap()).len_sq() >= min_seg_sq
+            && (end_pt - p).len_sq() >= min_seg_sq
+        {
+            out.push(p);
+        }
+    }
+    out.push(end_pt);
+    out
+}
+
+pub fn make_surface_tube(
+    target: &PolyMesh,
+    points: &[Vec3],
+    bbox_relative: bool,
+    ray_dir: Option<Vec3>,
+    offset_start: f64,
+    offset_end: f64,
+    subdivide_path: usize,
+    radius: f64,
+    r_start: f64,
+    r_end: f64,
+    mid_scale: f64,
+    aspect: f64,
+    segs: usize,
+    closed: bool,
+    mirror_x: bool,
+    max_dist: f64,
+    op_id: u32,
+) -> Result<PolyMesh, String> {
+    if points.len() < 2 {
+        return Err("surface_tube requires at least 2 points".into());
+    }
+    let max_r = (radius * mid_scale.abs().max(0.05))
+        .max(r_start)
+        .max(r_end)
+        * aspect.abs().max(1.0);
+    let resolved: Vec<Vec3> = points
+        .iter()
+        .map(|&p| resolve_bbox_point(target, p, bbox_relative))
+        .collect();
+    let smooth_pts = subdivide_polyline_pinned(&resolved, subdivide_path, closed);
+    let projected = fair_and_decimate_curve(
+        &project_curve_to_mesh_ramped(target, &smooth_pts, offset_start, offset_end, max_dist, ray_dir),
+        closed,
+        max_r,
+    );
+    let mut out = crate::core::primitives::make_tube_ex(
+        &projected,
+        radius,
+        r_start,
+        r_end,
+        mid_scale,
+        aspect,
+        segs,
+        closed,
+        op_id,
+    )?;
+    if mirror_x && points.iter().any(|p| p.x.abs() > 1e-7) {
+        let mir_pts: Vec<Vec3> = points
+            .iter()
+            .map(|&p| resolve_bbox_point(target, Vec3::new(-p.x, p.y, p.z), bbox_relative))
+            .collect();
+        let mir_smooth = subdivide_polyline_pinned(&mir_pts, subdivide_path, closed);
+        let mir_ray = ray_dir.map(|d| Vec3::new(-d.x, d.y, d.z));
+        let mir_proj = fair_and_decimate_curve(
+            &project_curve_to_mesh_ramped(
+                target,
+                &mir_smooth,
+                offset_start,
+                offset_end,
+                max_dist,
+                mir_ray,
+            ),
+            closed,
+            max_r,
+        );
+        let mir_tube = crate::core::primitives::make_tube_ex(
+            &mir_proj,
+            radius,
+            r_start,
+            r_end,
+            mid_scale,
+            aspect,
+            segs,
+            closed,
+            op_id,
+        )?;
+        out.append_mesh(&mir_tube);
+    }
+    Ok(out)
+}
+
+pub fn deform_surface_recess(
+    mesh: &PolyMesh,
+    at: Vec3,
+    bbox_relative: bool,
+    ray_dir: Option<Vec3>,
+    radii: Vec3,
+    push_dir: Option<Vec3>,
+    depth: f64,
+    mirror_x: bool,
+    max_dist: f64,
+) -> PolyMesh {
+    if mesh.verts.is_empty() || mesh.faces.is_empty() {
+        return mesh.clone();
+    }
+    let bvh = cached_mesh_bvh(mesh);
+    let diag = mesh.aabb().size().len();
+    let anchor = resolve_bbox_point(mesh, at, bbox_relative);
+    let (hit_pos, hit_n) = project_point_to_mesh(&bvh, diag, anchor, 0.0, max_dist, ray_dir)
+        .unwrap_or((anchor, Vec3::new(0.0, -1.0, 0.0)));
+    let d1 = push_dir.unwrap_or_else(|| {
+        if hit_n.len_sq() > 1e-12 {
+            -hit_n.normalized()
+        } else {
+            Vec3::new(0.0, 1.0, 0.0)
+        }
+    });
+    let mut out = deform_ellipsoid_recess(mesh, hit_pos, radii, d1, depth);
+    if mirror_x && at.x.abs() > 1e-7 {
+        let mir_at = Vec3::new(-at.x, at.y, at.z);
+        let mir_anchor = resolve_bbox_point(mesh, mir_at, bbox_relative);
+        let mir_ray = ray_dir.map(|d| Vec3::new(-d.x, d.y, d.z));
+        let (mpos, mn) = project_point_to_mesh(&bvh, diag, mir_anchor, 0.0, max_dist, mir_ray)
+            .unwrap_or((mir_anchor, Vec3::new(0.0, -1.0, 0.0)));
+        let d2 = push_dir
+            .map(|d| Vec3::new(-d.x, d.y, d.z))
+            .unwrap_or_else(|| {
+                if mn.len_sq() > 1e-12 {
+                    -mn.normalized()
+                } else {
+                    Vec3::new(0.0, 1.0, 0.0)
+                }
+            });
+        out = deform_ellipsoid_recess(&out, mpos, radii, d2, depth);
+    }
+    out
+}
+
+
+#[path = "surfaces_organic.rs"]
+mod surfaces_organic;
+pub use self::surfaces_organic::{
+    deform_plane_trim, deform_surface_sculpt, make_strand_cluster, make_surface_ribbon,
+};

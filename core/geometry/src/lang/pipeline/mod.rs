@@ -4,6 +4,7 @@ mod eval;
 mod lexer;
 mod parser;
 mod pipe;
+mod pipe_organic;
 mod prelude;
 mod signatures;
 mod util;

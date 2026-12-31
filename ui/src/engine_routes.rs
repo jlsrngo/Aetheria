@@ -29,10 +29,12 @@ pub const STUDIO_UNIFIED_BUILD: &str = "/api/studio/unified/build";
 pub const STUDIO_UNIFIED_EVALUATE: &str = "/api/studio/unified/evaluate";
 pub const STUDIO_UNIFIED_RENDER: &str = "/api/studio/unified/render";
 pub const STUDIO_UNIFIED_EXPORT: &str = "/api/studio/unified/export";
+pub const STUDIO_UNIFIED_EDIT: &str = "/api/studio/unified/edit";
 pub const STUDIO_CONSTRUCTION_BUILD: &str = "/api/studio/construction/build";
 pub const STUDIO_KERNELS_GRAMMARS: &str = "/api/studio/kernels/grammars";
 pub const STUDIO_KERNELS_EVALUATE: &str = "/api/studio/kernels/evaluate";
 pub const STUDIO_MOTION_SAMPLE: &str = "/api/studio/motion/sample";
+pub const STUDIO_GEO_NODES_EVAL: &str = "/api/studio/geo-nodes/eval";
 
 pub fn session_by_id(id: &str) -> String {
     format!("{SESSION}/{id}")
