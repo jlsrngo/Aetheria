@@ -682,21 +682,21 @@ fn build_viewport_npr_v3_settings(mode: ViewportRenderMode) -> Option<NprV3Setti
             ..NprV3Settings::default()
         }),
         ViewportRenderMode::Stylized => Some(NprV3Settings {
-            outline_width_px: 0.85,
+            outline_width_px: 0.45,
             outline_width_scale: Some(1.0),
-            outline_darken: 0.45,
+            outline_darken: 0.36,
             outline_ink_hex: None,
-            crease_deg: 62.0,
+            crease_deg: 72.0,
             albedo_edge_thresh: 0.96,
             rim_strength: Some(0.0),
             shade_steps: 0,
-            ssao_strength: 0.06,
+            ssao_strength: 0.24,
             ibl_sky_tint: [1.0, 0.94, 0.86],
-            ibl_intensity: 0.10,
-            sss_strength: 0.28,
+            ibl_intensity: 0.12,
+            sss_strength: 0.30,
             sss_radius: 0.75,
             agx_tonemap: false,
-            pcss_softness: 1.10,
+            pcss_softness: 0.65,
             ..NprV3Settings::default()
         }),
         _ => None,
@@ -764,7 +764,11 @@ pub fn render_viewport_frame(req: &ViewportRenderRequest) -> Result<ViewportRend
     } else {
         [0.24, 0.24, 0.25, 1.0]
     });
-    let light_dir = Vec3::new(0.42, 0.72, 0.56).normalize();
+    let light_dir = if mode == ViewportRenderMode::Stylized {
+        Vec3::new(-0.38, 0.58, 0.72).normalize()
+    } else {
+        Vec3::new(0.42, 0.72, 0.56).normalize()
+    };
 
     if let Some(ref model_path) = req.model_path {
         let p = Path::new(model_path);
@@ -1265,7 +1269,7 @@ mod tests {
         assert!(cfg_sty.outline_width_px > 0.0 && cfg_sty.outline_width_px <= 1.0);
         assert_eq!(cfg_sty.shade_steps, 0);
         assert!(cfg_sty.outline_ink_hex.is_none());
-        assert!(cfg_sty.ssao_strength <= 0.1);
+        assert!(cfg_sty.ssao_strength > 0.15 && cfg_sty.ssao_strength <= 0.30);
 
         let (p_def, m_def) = parse_profile(None);
         assert_eq!(p_def, RenderProfile::NprV2);
