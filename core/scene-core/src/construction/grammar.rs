@@ -550,8 +550,93 @@ pub fn validate_and_order_ir(ir: &ConstructionIr) -> Result<Vec<usize>, String> 
     if order.len() != n {
         return Err("[CHECK] cycle detected in component hierarchy/placement DAG".into());
     }
+
+    if let Some([lo, hi]) = ir.overall_bounds_tolerance {
+        if !lo.is_finite() || !hi.is_finite() || lo <= 0.0 || hi < lo {
+            return Err(format!(
+                "[CHECK] invalid overallBoundsTolerance [{lo}, {hi}] (expected 0 < min <= max)"
+            ));
+        }
+    }
+
+    for (idx, p) in ir.packs.iter().enumerate() {
+        if p.name.trim().is_empty() {
+            return Err(format!("[CHECK] packs[{idx}].name cannot be empty"));
+        }
+        if !p.name.trim().ends_with(".json") {
+            let cat = crate::construction::packs::ConstraintPackCatalog::load_embedded();
+            if cat.find(&p.name).is_none() {
+                return Err(format!(
+                    "[CHECK] packs[{idx}] unknown pack '{}' (valid: {:?})",
+                    p.name,
+                    cat.list_ids()
+                ));
+            }
+        }
+    }
+
+    for (aname, adef) in &ir.anchors {
+        if aname.trim().is_empty() {
+            return Err("[CHECK] anchor name cannot be empty".into());
+        }
+        if adef.part.trim().is_empty() {
+            return Err(format!("[CHECK] anchor '{aname}' part/role cannot be empty"));
+        }
+    }
+
+    for (ci, c) in ir.constraints.iter().enumerate() {
+        match c {
+            crate::construction::ir::SemanticConstraint::Distance { min, max, .. }
+            | crate::construction::ir::SemanticConstraint::RatioOfDistances { min, max, .. } => {
+                if !min.is_finite() || !max.is_finite() || *min < 0.0 || *max < *min {
+                    return Err(format!(
+                        "[CHECK] constraints[{ci}] requires finite 0 <= min <= max (got [{min}, {max}])"
+                    ));
+                }
+            }
+            crate::construction::ir::SemanticConstraint::Count { min, max, .. } => {
+                if max < min {
+                    return Err(format!(
+                        "[CHECK] constraints[{ci}] count requires min <= max (got [{min}, {max}])"
+                    ));
+                }
+            }
+            crate::construction::ir::SemanticConstraint::Regularity { max_cv, .. } => {
+                if !max_cv.is_finite() || *max_cv < 0.0 {
+                    return Err(format!(
+                        "[CHECK] constraints[{ci}] regularity maxCv must be finite >= 0"
+                    ));
+                }
+            }
+            crate::construction::ir::SemanticConstraint::Attachment { max_gap, .. } => {
+                if !max_gap.is_finite() || *max_gap < 0.0 {
+                    return Err(format!(
+                        "[CHECK] constraints[{ci}] attachment maxGap must be finite >= 0"
+                    ));
+                }
+            }
+            _ => {}
+        }
+    }
+
     Ok(order)
 }
+
+pub const CONSTRUCTION_CONSTRAINTS_SPEC: &str = r#"ConstructionIr Measurable Constraints Schema:
+- roles: { "<role>": "<partId>" | ["<partId>", ...] }
+- anchors: { "<name>": { "part": "<partId|role>", "rule": { "kind": "extremum", "axis": "x|y|z", "dir": "min|max" } | { "kind": "centroid" } | { "kind": "section_stat", "axis": "x|y|z", "at": 0..1, "stat_axis"?: "x|y|z", "stat": "center|min|max" } | { "kind": "b_box_corner", "x": "min|max", "y": "min|max", "z": "min|max" } } }
+- packs: [{ "name": "<packId|workspace.json>", "roleMap": { "<packRole>": "<partId>" | [...] }, "scaleRole"?: "<role>", "toleranceLevel"?: "ketat"|"normal"|"longgar" }]
+- overallBoundsTolerance?: [minRatio, maxRatio] (recommended e.g. [0.85, 1.15])
+- constraints:
+  * { "type": "distance", "id"?, "a": "<anchor>", "b": "<anchor>", "axis"?: "x|y|z", "min", "max" }
+  * { "type": "ratioOfDistances", "id"?, "num": ["<a0>","<a1>"], "den": ["<b0>","<b1>"], "axis"?: "x|y|z", "min", "max" }
+  * { "type": "count", "id"?, "role": "<role>", "min", "max" }
+  * { "type": "regularity", "id"?, "group": "<role>", "axis": "x|y|z", "maxCv" }
+  * { "type": "attachment", "id"?, "childAnchor": "<anchor>", "parentPart": "<partId|role>", "maxGap" }
+  * { "type": "symmetry", "left": "<part|role>", "right": "<part|role>", "axis": "x|y|z", "tolerance" } (surface mirror distance via geometry::measure)
+  * { "type": "contact", "a", "b", "max_gap" } | { "type": "grounded", "part", "max_z_offset" } | { "type": "proportionRatio", "a", "b", "axis", "min_ratio", "max_ratio" }
+- Pack tolerance lock: IR constraints cannot loosen pack tolerances (attempts emit [CHECK] warnings and keep strict pack bounds).
+- Report: ConstraintEvalResult { id, kind, measured, targetMin, targetMax, error, passed, hint, summary, warning? }."#;
 
 pub fn emit_geometry_expr(intent: &GeometryIntent) -> String {
     match intent {
