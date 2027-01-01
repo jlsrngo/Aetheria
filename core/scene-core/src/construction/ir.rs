@@ -352,6 +352,13 @@ pub enum GeometryIntent {
         #[serde(default)]
         color: Option<[f32; 4]>,
     },
+    #[serde(alias = "headBustSpec")]
+    ParametricSpec {
+        builder: String,
+        spec: serde_json::Value,
+        #[serde(default)]
+        include_attachments: Option<bool>,
+    },
 }
 
 fn default_sheet_thickness() -> f64 {

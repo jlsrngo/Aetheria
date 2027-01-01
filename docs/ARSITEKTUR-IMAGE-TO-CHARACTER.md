@@ -82,7 +82,9 @@ Satu gambar tidak memberi bagian belakang dan sering salah sedikit di proporsi. 
 | `hair_lock`, `garment_fit` | Sedang dites & di-build |
 | DINOv2-Base FP32 | Ada lokal |
 | anime-seg, Depth Anything V2 Small/Large, MediaPipe | Sedang diunduh |
-| MeasureDoc JSON + Critic loop | Belum dibuat (prototipe Python dulu) |
+| `MeasureDoc` compiler + `ParametricSpec` (`head_bust`) | Selesai di `core/scene-core/src/construction/measure_doc.rs` & `grammar.rs` |
+| Persepsi (`measure_reference`) + Critic (`critique_render`) | Selesai di `core/llm-runtime/src/tool/perception/` (`measure_image.rs`, `critic.rs`, `head_params.rs`) |
+| Skrip uji ONNX kepala (`test_head_predictor.py`) | Dipindahkan ke `scripts/test_head_predictor.py` |
 
-> [!IMPORTANT]
-> Penempatan permanen lapisan persepsi di repo (modul baru di `core/llm-runtime/src/tool/` atau crate baru) perlu persetujuan Anda sesuai `docs/ARCHITECTURE.md` §3. Selama eksperimen, prototipenya saya jalankan sebagai skrip Python di luar `core/`.
+> [!NOTE]
+> Penempatan permanen lapisan persepsi disetujui di `core/llm-runtime/src/tool/perception/` (dengan compiler `MeasureDoc -> SemanticConstraint` di `core/scene-core/src/construction/measure_doc.rs`) sesuai gerbang `docs/ARCHITECTURE.md` §3.

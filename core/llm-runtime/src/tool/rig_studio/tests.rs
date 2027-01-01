@@ -359,3 +359,153 @@ async fn rig_studio_describe_packs_and_universal_build_returns_structured_constr
 
     let _ = std::fs::remove_dir_all(&tmp);
 }
+
+#[tokio::test]
+async fn rig_studio_stage_e_measure_reference_head_bust_and_critic_e2e() {
+    use image::{Rgba, RgbaImage};
+
+    let tmp = std::env::temp_dir().join(format!("aetheria_stage_e_{}", now_ms()));
+    let _ = std::fs::create_dir_all(tmp.join("refs"));
+    let ws = tmp.to_string_lossy().to_string();
+
+    let write_rect_png = |path: std::path::PathBuf, half_w: u32, half_h: u32| {
+        let mut img = RgbaImage::from_pixel(220, 220, Rgba([18, 22, 28, 255]));
+        let cx = 110u32;
+        let cy = 110u32;
+        for y in cy.saturating_sub(half_h)..=(cy + half_h).min(219) {
+            for x in cx.saturating_sub(half_w)..=(cx + half_w).min(219) {
+                img.put_pixel(x, y, Rgba([215, 185, 160, 255]));
+            }
+        }
+        img.save(path).expect("save png");
+    };
+
+    write_rect_png(tmp.join("refs/target.png"), 50, 80);
+    write_rect_png(tmp.join("refs/render_bad.png"), 90, 80);
+    write_rect_png(tmp.join("refs/render_good.png"), 50, 80);
+
+    let measured = execute_rig_studio(
+        &ws,
+        &json!({
+            "action": "measure_reference",
+            "inputPath": "refs/target.png",
+            "targetPart": "body",
+            "referenceHeightM": 0.25,
+            "tolerance": 0.10,
+            "deriveHeadSpec": true
+        }),
+    )
+    .await;
+    assert_eq!(measured["ok"], true, "measure_reference failed: {measured:?}");
+    let doc_aspect = measured["measureDoc"]["aspectRatio"].as_f64().unwrap_or(0.0);
+    assert!(
+        (doc_aspect - 0.625).abs() <= 0.03,
+        "expected ~0.625 aspect ratio, got {doc_aspect}"
+    );
+    let compiled = &measured["compiledConstraints"];
+    assert!(compiled["constraints"].as_array().is_some_and(|c| c.len() >= 6));
+    let head_spec = measured["headSpec"].clone();
+    assert!(head_spec["base"]["morphs"]["jaw_width"].as_f64().is_some());
+
+    let build_from_measured = |width_m: f64| {
+        json!({
+            "objectId": "ref_driven_box",
+            "description": "Shape validated directly by image-derived constraints",
+            "unit": "m",
+            "overallBounds": compiled["overallBounds"],
+            "overallBoundsTolerance": compiled["overallBoundsTolerance"],
+            "anchors": compiled["anchors"],
+            "constraints": compiled["constraints"],
+            "components": [
+                {
+                    "id": "body",
+                    "role": "body",
+                    "geometry": { "kind": "primitive", "primitive": "box", "dims": [width_m, width_m, 0.25] },
+                    "placement": { "mode": "absolute", "position": [0.0, 0.0, 0.125] }
+                }
+            ]
+        })
+    };
+
+    let bad_build = execute_rig_studio(
+        &ws,
+        &json!({
+            "action": "universal_build",
+            "constructionIr": build_from_measured(0.28)
+        }),
+    )
+    .await;
+    assert_eq!(bad_build["ok"], false, "over-wide shape must fail MeasureDoc constraints");
+    assert_eq!(bad_build["allConstraintsPassed"], false);
+
+    let good_build = execute_rig_studio(
+        &ws,
+        &json!({
+            "action": "universal_build",
+            "constructionIr": build_from_measured(0.25 * doc_aspect)
+        }),
+    )
+    .await;
+    assert_eq!(good_build["ok"], true, "matched shape must pass MeasureDoc constraints: {good_build:?}");
+    assert_eq!(good_build["allConstraintsPassed"], true);
+
+    let bust_build = execute_rig_studio(
+        &ws,
+        &json!({
+            "action": "universal_build",
+            "constructionIr": {
+                "objectId": "measured_head_bust",
+                "description": "Head bust built through ParametricSpec receiver",
+                "unit": "m",
+                "components": [
+                    {
+                        "id": "bust",
+                        "role": "bust",
+                        "geometry": {
+                            "kind": "parametricSpec",
+                            "builder": "head_bust",
+                            "spec": head_spec,
+                            "includeAttachments": true
+                        }
+                    }
+                ]
+            }
+        }),
+    )
+    .await;
+    assert_eq!(bust_build["allConstraintsPassed"], true, "ParametricSpec head_bust constraints failed: {bust_build:?}");
+    assert!(bust_build["build"]["totalVertices"].as_u64().unwrap_or(0) > 4300);
+    assert!(bust_build["build"]["totalFaces"].as_u64().unwrap_or(0) > 4000);
+
+    let crit_bad = execute_rig_studio(
+        &ws,
+        &json!({
+            "action": "critique_render",
+            "referencePath": "refs/target.png",
+            "renderPath": "refs/render_bad.png",
+            "referenceLandmarks": { "jaw_l": [0.30, 0.25] },
+            "renderLandmarks": { "jaw_l": [0.15, 0.25] }
+        }),
+    )
+    .await;
+    assert_eq!(crit_bad["ok"], true);
+    assert_eq!(crit_bad["critic"]["passed"], false);
+    assert!(crit_bad["critic"]["meanLandmarkError"].as_f64().unwrap_or(0.0) >= 0.14);
+
+    let crit_good = execute_rig_studio(
+        &ws,
+        &json!({
+            "action": "critique_render",
+            "referencePath": "refs/target.png",
+            "renderPath": "refs/render_good.png",
+            "referenceLandmarks": { "jaw_l": [0.30, 0.25] },
+            "renderLandmarks": { "jaw_l": [0.30, 0.25] }
+        }),
+    )
+    .await;
+    assert_eq!(crit_good["ok"], true);
+    assert_eq!(crit_good["critic"]["passed"], true, "matching render must pass critic: {crit_good:?}");
+    assert!((crit_good["critic"]["silhouetteIoU"].as_f64().unwrap_or(0.0) - 1.0).abs() < 1e-3);
+
+    let _ = std::fs::remove_dir_all(&tmp);
+}

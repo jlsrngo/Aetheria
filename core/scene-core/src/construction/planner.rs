@@ -239,12 +239,19 @@ pub fn plan_and_build_session(
             }
         }
 
+        let strict_eval = !matches!(
+            comp.geometry,
+            crate::universal_construction::ir::GeometryIntent::OpenSheet { .. }
+                | crate::universal_construction::ir::GeometryIntent::StrokeFx { .. }
+                | crate::universal_construction::ir::GeometryIntent::SlashArc { .. }
+                | crate::universal_construction::ir::GeometryIntent::ParametricSpec { .. }
+        );
         let stmt = format!("{} = {}", comp.id, stages.join(" | "));
         if flush_evaluated {
             if !flush_post_stages.is_empty() {
                 let post_stmt = format!("{} = {} | {}", comp.id, comp.id, flush_post_stages.join(" | "));
                 session
-                    .eval_script(Dialect::Pipe, &post_stmt, true)
+                    .eval_script(Dialect::Pipe, &post_stmt, strict_eval)
                     .map_err(|e| {
                         format!(
                             "[CHECK] component '{}' FlushWith post-stages failed:\n  stmt: {}\n  err: {}",
@@ -254,7 +261,7 @@ pub fn plan_and_build_session(
             }
         } else if !(direct_materialized && stages.len() == 1) {
             session
-                .eval_script(Dialect::Pipe, &stmt, true)
+                .eval_script(Dialect::Pipe, &stmt, strict_eval)
                 .map_err(|e| {
                     format!(
                         "[CHECK] component '{}' failed Forma evaluation:\n  stmt: {}\n  err: {}",

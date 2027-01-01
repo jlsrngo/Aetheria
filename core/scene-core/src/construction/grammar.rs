@@ -416,6 +416,15 @@ fn validate_geometry_intent(intent: &GeometryIntent, ctx: &str) -> Result<(), St
             check_pos(*max_width, &format!("{ctx}.max_width"))?;
             Ok(())
         }
+        GeometryIntent::ParametricSpec { builder, spec, .. } => {
+            if builder.trim().is_empty() {
+                return Err(format!("[CHECK] {ctx}.builder must not be empty"));
+            }
+            if !spec.is_object() {
+                return Err(format!("[CHECK] {ctx}.spec must be a JSON object"));
+            }
+            Ok(())
+        }
     }
 }
 
@@ -926,6 +935,7 @@ pub fn emit_geometry_expr(intent: &GeometryIntent) -> String {
         GeometryIntent::OpenSheet { .. } => "# direct:geometry::core::surfaces::make_open_sheet".to_string(),
         GeometryIntent::StrokeFx { .. } => "# direct:geometry::stroke_fx::stroke_to_polymesh".to_string(),
         GeometryIntent::SlashArc { .. } => "# direct:geometry::stroke_fx::generate_slash_arc_mesh".to_string(),
+        GeometryIntent::ParametricSpec { builder, .. } => format!("# direct:parametric_spec:{builder}"),
     }
 }
 
@@ -1079,6 +1089,38 @@ pub fn materialize_direct_geometry_intent(
                 op_id,
             )?;
             Ok(Some(mesh))
+        }
+        GeometryIntent::ParametricSpec {
+            builder,
+            spec,
+            include_attachments,
+        } => {
+            let key = builder.trim().to_ascii_lowercase();
+            match key.as_str() {
+                "head_bust" | "head_spec" => {
+                    let spec_str = serde_json::to_string(spec)
+                        .map_err(|e| format!("[CHECK] Failed serializing ParametricSpec: {e}"))?;
+                    let built =
+                        geometry::core::primitives::build_head_bust_from_json(&spec_str, op_id)
+                            .map_err(|e| format!("[CHECK] {e}"))?;
+                    let mut out = built.head;
+                    if include_attachments.unwrap_or(true) {
+                        if let Some(ref eyes) = built.eyes {
+                            out.append_mesh(eyes);
+                        }
+                        if let Some(ref brows) = built.brows {
+                            out.append_mesh(brows);
+                        }
+                        if let Some(ref hair) = built.hair {
+                            out.append_mesh(hair);
+                        }
+                    }
+                    Ok(Some(out))
+                }
+                other => Err(format!(
+                    "[CHECK] Unsupported ParametricSpec builder '{other}' (supported: head_bust)"
+                )),
+            }
         }
         _ => Ok(None),
     }

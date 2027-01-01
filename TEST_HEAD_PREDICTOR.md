@@ -15,18 +15,18 @@ pip install onnxruntime pillow numpy
 
 ## 3. Uji prediksi JSON saja (CPU, tanpa GPU)
 ```powershell
-python test_head_predictor.py --image "path\ke\foto_wajah.jpg"
+python scripts/test_head_predictor.py --image "path\ke\foto_wajah.jpg"
 ```
 Output: waktu inferensi CPU (ms) dan JSON `head_spec` hasil prediksi model.
 
 ## 4. Uji end-to-end: prediksi JSON + render 3D di Aetheria
 Pastikan `target\debug\aetheria-engine.exe` sudah ter-build (`npm run build:engine`), lalu jalankan:
 ```powershell
-python test_head_predictor.py --image "path\ke\foto_wajah.jpg" --render
+python scripts/test_head_predictor.py --image "path\ke\foto_wajah.jpg" --render
 ```
 Atau mode clay hangat (untuk membandingkan dengan referensi *clay sculpt*):
 ```powershell
-python test_head_predictor.py --image "path\ke\foto_wajah.jpg" --render --clay
+python scripts/test_head_predictor.py --image "path\ke\foto_wajah.jpg" --render --clay
 ```
 
 Hasil render 3 sudut otomatis tersimpan di `predicted_out\`:

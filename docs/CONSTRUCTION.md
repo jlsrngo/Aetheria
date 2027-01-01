@@ -56,11 +56,12 @@ User / Agent Intent -> ConstructionIr (roles, anchors, packs, constraints)
 
 ## 6. Implementation Reference (Current `main`)
 
-- **Modules:** `core/scene-core/src/construction/{ir.rs, grammar.rs, packs.rs, evaluate.rs, planner.rs, mod.rs}` + data packs `core/scene-core/assets/constraint_packs.json`.
+- **Modules:** `core/scene-core/src/construction/{ir.rs, grammar.rs, packs.rs, measure_doc.rs, evaluate.rs, planner.rs, mod.rs}` + data packs `core/scene-core/assets/constraint_packs.json`.
 - **Key entry point:** `planner::plan_and_build_session(&ConstructionIr) -> Result<(ConstructionBuildResult, geometry::lang::session::FormaSession), String>`.
 - **Spatial placement & measurable validation:**
   - `FlushWith` evaluates unplaced geometry in-place, measures exact bounds, then applies transform & material stages without double-building.
   - `packs::expand_packs` loads JSON packs (`ConstraintPackCatalog`), resolves role bindings, applies named tolerance levels (`ketat`, `normal`, `longgar`), and enforces the pack tolerance lock (`[CHECK]` warning if IR attempts to loosen pack bounds).
+  - `measure_doc::compile_measure_doc` / `apply_measure_doc_to_ir` compiles reference-image `MeasureDoc` measurements (`aspectRatio`, `sliceWidths`, `pairRatios`, `symmetryX`) into the same `AnchorDef` + `SemanticConstraint` representation evaluated by `evaluate.rs`; `GeometryIntent::ParametricSpec` connects JSON parameter receivers such as `geometry::core::primitives::build_head_bust_from_json`.
   - `evaluate::evaluate_all_constraints` delegates anchor, distance, cross-section, BVH attachment gap, surface mirror symmetry, and spacing regularity measurements to `core/geometry::measure`, and returns structured `ConstraintEvalResult` items plus explicit `overallBoundsTolerance` validation.
 - **Tests:** `core/scene-core/tests/construction_architecture_guard.rs`, `core/scene-core/tests/cross_category_constraints_e2e.rs`, `core/studio-host/tests/runtime_authority_and_character_benchmark_e2e.rs`, `core/scene-core/tests/unified_kernel_e2e.rs`, `core/scene-core/tests/universal_pipeline_e2e.rs`.
 
