@@ -1,5 +1,6 @@
 use crate::tool::path_guard::resolve_writable_isolated_path;
-use geometry::core::{MeshInvariants, Scene};
+use geometry::core::MeshInvariants;
+use geometry::lang::session::new_sandboxed_forma_scene;
 use geometry::nodes::GeometryNodeGraph;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -58,7 +59,7 @@ pub(crate) fn execute_geo_nodes_action(workspace_dir: &str, args: &Value) -> Val
         });
     }
 
-    let mut scene = Scene::new();
+    let mut scene = new_sandboxed_forma_scene();
     scene.strict_manifold = strict;
     let mut external: BTreeMap<String, geometry::core::PolyMesh> = BTreeMap::new();
     let mut part_reports = Vec::with_capacity(graph_map.len());

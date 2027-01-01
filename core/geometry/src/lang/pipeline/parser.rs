@@ -523,29 +523,33 @@ impl<'a> Parser<'a> {
     }
 
     pub(crate) fn parse_postfix(&mut self) -> Result<Val, String> {
+        let is_var_ident = matches!(self.peek(), Tok::Ident(_))
+            && !matches!(self.toks.get(self.pos + 1).map(|t| &t.0), Some(Tok::LParen));
         let mut val = self.parse_atom()?;
-        while matches!(self.peek(), Tok::LBracket) {
-            let line = self.line();
-            self.bump();
-            let idx_val = self.parse_pipe()?;
-            self.expect(&Tok::RBracket)?;
-            let ctx = format!("line {line}: index");
-            let idx_f = idx_val.as_num(&ctx)?;
-            if !idx_f.is_finite() || idx_f.fract().abs() > 1e-9 {
-                return Err(format!("{ctx}: index must be an integer (got {idx_f})"));
-            }
-            let raw = idx_f.round() as isize;
-            val = match val {
-                Val::List(items) => {
-                    let len = items.len() as isize;
-                    let resolved = if raw < 0 { len + raw } else { raw };
-                    if resolved < 0 || resolved >= len {
-                        return Err(format!("{ctx}: index {raw} out of bounds for length {len}"));
-                    }
-                    items[resolved as usize].clone()
+        if is_var_ident && matches!(val, Val::List(_)) {
+            while matches!(self.peek(), Tok::LBracket) {
+                let line = self.line();
+                self.bump();
+                let idx_val = self.parse_pipe()?;
+                self.expect(&Tok::RBracket)?;
+                let ctx = format!("line {line}: index");
+                let idx_f = idx_val.as_num(&ctx)?;
+                if !idx_f.is_finite() || idx_f.fract().abs() > 1e-9 {
+                    return Err(format!("{ctx}: index must be an integer (got {idx_f})"));
                 }
-                _ => return Err(format!("{ctx}: cannot index non-list value")),
-            };
+                let raw = idx_f.round() as isize;
+                val = match val {
+                    Val::List(items) => {
+                        let len = items.len() as isize;
+                        let resolved = if raw < 0 { len + raw } else { raw };
+                        if resolved < 0 || resolved >= len {
+                            return Err(format!("{ctx}: index {raw} out of bounds for length {len}"));
+                        }
+                        items[resolved as usize].clone()
+                    }
+                    _ => return Err(format!("{ctx}: cannot index non-list value")),
+                };
+            }
         }
         Ok(val)
     }

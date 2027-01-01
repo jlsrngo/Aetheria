@@ -267,7 +267,7 @@ pub fn evaluate_geo_nodes_http(req: &GeoNodesEvalHttpRequest) -> Result<serde_js
             "[CHECK] geo-nodes/eval requires `graph` or `graphs`".to_string(),
         ));
     }
-    let mut scene = geometry::core::Scene::new();
+    let mut scene = geometry::lang::session::new_sandboxed_forma_scene();
     scene.strict_manifold = false;
     let mut external: std::collections::BTreeMap<String, geometry::core::PolyMesh> =
         std::collections::BTreeMap::new();
