@@ -16,6 +16,7 @@ pub mod json_repair;
 pub mod json_syntax_helpers;
 pub mod lsp;
 pub mod path_guard;
+pub mod perception;
 pub mod production_pipeline;
 pub mod profiles;
 pub mod project_context;
