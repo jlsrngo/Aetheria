@@ -261,7 +261,7 @@ fn height_to_normal_map(height: &[f32], size: u32, strength: f32) -> TextureRgba
     out
 }
 
-pub fn synthesize_skin_pbr_maps(base_rgb: [f32; 3], size: u32) -> CharacterPbrMaps {
+pub fn synthesize_dermis_pbr_maps(base_rgb: [f32; 3], size: u32) -> CharacterPbrMaps {
     let s = size.clamp(64, 2048);
     let w = s as usize;
     let mut albedo = TextureRgba::filled(s, s, [200, 160, 140, 255]);
@@ -417,7 +417,7 @@ pub fn synthesize_fabric_pbr_maps(
     }
 }
 
-pub fn synthesize_hair_strand_pbr_maps(hair_rgb: [f32; 3], size: u32) -> CharacterPbrMaps {
+pub fn synthesize_fiber_strand_pbr_maps(fiber_rgb: [f32; 3], size: u32) -> CharacterPbrMaps {
     let s = size.clamp(64, 2048);
     let w = s as usize;
     let mut albedo = TextureRgba::filled(s, s, [40, 30, 24, 255]);
@@ -442,9 +442,9 @@ pub fn synthesize_hair_strand_pbr_maps(hair_rgb: [f32; 3], size: u32) -> Charact
                 x as u32,
                 y as u32,
                 [
-                    (hair_rgb[0] * tone * warm).clamp(0.0, 1.0),
-                    (hair_rgb[1] * tone).clamp(0.0, 1.0),
-                    (hair_rgb[2] * tone / warm).clamp(0.0, 1.0),
+                    (fiber_rgb[0] * tone * warm).clamp(0.0, 1.0),
+                    (fiber_rgb[1] * tone).clamp(0.0, 1.0),
+                    (fiber_rgb[2] * tone / warm).clamp(0.0, 1.0),
                     1.0,
                 ],
             );
@@ -648,13 +648,13 @@ mod character_pbr_tests {
 
     #[test]
     fn character_pbr_map_synthesizers_produce_valid_non_uniform_maps() {
-        let skin = synthesize_skin_pbr_maps([0.75, 0.52, 0.40], 128);
+        let dermis = synthesize_dermis_pbr_maps([0.75, 0.52, 0.40], 128);
         let iris = synthesize_iris_pbr_maps([0.16, 0.34, 0.52], 128);
         let fabric = synthesize_fabric_pbr_maps([0.55, 0.18, 0.22], 48.0, 128);
-        let hair = synthesize_hair_strand_pbr_maps([0.16, 0.09, 0.06], 128);
+        let fiber = synthesize_fiber_strand_pbr_maps([0.16, 0.09, 0.06], 128);
         let face = synthesize_facial_zone_pbr_maps(&FacialZonePbrParams::default(), 128);
 
-        for maps in [&skin, &iris, &fabric, &hair, &face] {
+        for maps in [&dermis, &iris, &fabric, &fiber, &face] {
             assert_eq!(maps.albedo.width, 128);
             assert_eq!(maps.normal.width, 128);
             assert_eq!(maps.metallic_roughness.width, 128);
