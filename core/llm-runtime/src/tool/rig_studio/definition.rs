@@ -4,8 +4,8 @@ pub fn rig_studio_tool_definition() -> Value {
     let mut props = match json!({
         "action": {
             "type": "string",
-            "enum": ["describe", "forma_pipe", "forma_tx", "forma_inspect", "forma_export", "analyze_reference", "review_model", "universal_build", "unified_character", "unified_set_motion", "unified_render_video"],
-            "description": "Operation: `describe`, Forma tools (`forma_pipe`, `forma_tx`, `forma_inspect`, `forma_export`), `analyze_reference` (pure-Rust image-to-JSON silhouette/contour/palette analyzer + optional IoU comparison for non-vision LLMs), `review_model` (pure-Rust 3D GLB self-review checking grounding, floating/disconnected parts, buried/occluded parts, quality score, and optional reference IoU comparison), `universal_build`, `unified_character` (full 6-engine pipeline), `unified_set_motion` (apply `aetheria.universal-motion/v1` doc to a registered `sceneId`), and `unified_render_video` (native 3D scene -> wgpu/Jolteon frame loop -> FFmpeg H.264 MP4 + optional audio/SFX tracks)."
+            "enum": ["describe", "forma_pipe", "forma_tx", "forma_inspect", "forma_export", "analyze_reference", "measure_reference", "critique_render", "review_model", "universal_build", "unified_character", "unified_set_motion", "unified_render_video"],
+            "description": "Operation: `describe`, Forma tools (`forma_pipe`, `forma_tx`, `forma_inspect`, `forma_export`), `analyze_reference`, `measure_reference` (pure-Rust image -> MeasureDoc JSON + compiled Tahap B SemanticConstraints + optional headSpec for build_head_bust_from_json), `critique_render` (pure-Rust Critic comparing reference vs render PNG on mask IoU, per-height slice deltas, and landmark L2 errors), `review_model`, `universal_build`, `unified_character`, `unified_set_motion`, and `unified_render_video`."
         },
         "topic": { "type": "string", "enum": ["capabilities", "styles", "packs", "constraint_packs", "plan", "forma_pipe", "character_forma", "forma_compact", "forma_gbnf", "material", "deform", "curves", "uv", "remesh", "scene", "print"], "description": "For `describe`: compact engine topic, constraint packs catalog (`packs`), or Forma progressive spec topic." }
     }) {
@@ -23,9 +23,16 @@ pub fn rig_studio_tool_definition() -> Value {
         "lint": { "type": "boolean", "description": "For `forma_inspect`: run full scene lint on the active workspace Forma session." },
         "scene": { "type": "boolean", "description": "For `forma_pipe` / `forma_export`: export all named parts as a multi-part scene." },
         "part": { "type": "string", "description": "Optional part name to inspect/export from Forma scene." },
-        "inputPath": { "type": "string", "description": "Workspace-relative `.glb`/`.obj`/`.stl` file for `forma_inspect` or `forma_export`." },
-        "referencePath": { "type": "string", "description": "Optional workspace-relative reference `.glb`/`.obj`/`.stl` for `forma_inspect` quantitative comparison (Chamfer, Hausdorff, Volumetric IoU, Normal Consistency)." },
-        "comparePath": { "type": "string", "description": "Optional workspace-relative rendered preview PNG for `analyze_reference` silhouette IoU & quadrant delta comparison against `inputPath`." },
+        "inputPath": { "type": "string", "description": "Workspace-relative `.glb`/`.obj`/`.stl` or reference image file for `forma_inspect`, `forma_export`, `analyze_reference`, or `measure_reference`." },
+        "referencePath": { "type": "string", "description": "Optional workspace-relative reference mesh (for `forma_inspect`) or reference image (for `measure_reference` / `critique_render`)." },
+        "comparePath": { "type": "string", "description": "Optional workspace-relative rendered preview PNG for `analyze_reference` / `critique_render` silhouette IoU comparison." },
+        "renderPath": { "type": "string", "description": "Workspace-relative rendered preview PNG for `critique_render` comparison against `referencePath`." },
+        "targetPart": { "type": "string", "description": "For `measure_reference`: target ConstructionIr component ID to bind compiled slice/aspect constraints (default `body`)." },
+        "referenceHeightM": { "type": "number", "description": "For `measure_reference`: real-world height in meters for the reference subject (default `1.0`)." },
+        "deriveHeadSpec": { "type": "boolean", "description": "For `measure_reference`: also derive a `headSpec` JSON parameter payload ready for `GeometryIntent::ParametricSpec { builder: \"head_bust\" }`." },
+        "landmarks": { "type": "object", "description": "Optional normalized 2D landmark map `{ name: [u, v] }` for `measure_reference`." },
+        "referenceLandmarks": { "type": "object", "description": "Optional reference 2D landmark map `{ name: [u, v] }` for `critique_render`." },
+        "renderLandmarks": { "type": "object", "description": "Optional rendered 2D landmark map `{ name: [u, v] }` for `critique_render`." },
         "previousScore": { "type": "number", "description": "Optional previous `qualityScore` for `review_model` to compute `scoreDelta`, `regressed`, and rollback recommendation (`ROLLBACK_RECOMMENDED` / `KEEP_IMPROVEMENT` / `NEUTRAL`)." },
         "outputPath": { "type": "string", "description": "Workspace-relative destination file for `forma_export` / `unified_character` / `unified_render_video` (`.glb`, `.obj`, `.stl`, `.step`, `.3mf`, `.svg`, `.png`, `.blend`, `.mp4`)." },
         "outputPaths": { "type": "array", "items": { "type": "string" }, "description": "Batch workspace-relative destination files for `forma_pipe` / `forma_export`." },
