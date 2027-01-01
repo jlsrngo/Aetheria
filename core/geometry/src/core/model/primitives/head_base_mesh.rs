@@ -227,7 +227,7 @@ pub fn make_head_base_mesh(params: &HeadBaseMeshParams, op_id: u32) -> Result<Po
     mesh.smooth_angle_deg = Some(85.0);
     mesh.weighted_normals = true;
     let levels = params.subsurf_levels.min(2);
-    let out = if levels > 0 {
+    let mut out = if levels > 0 {
         let mut sub = crate::core::ops::subsurf_catmull_clark(&mesh, levels, op_id);
         sub.smooth_angle_deg = Some(85.0);
         sub.weighted_normals = true;
@@ -235,6 +235,8 @@ pub fn make_head_base_mesh(params: &HeadBaseMeshParams, op_id: u32) -> Result<Po
     } else {
         mesh
     };
+    crate::core::primitives::head_zones::apply_anatomical_face_tint(&mut out);
+    crate::core::primitives::head_zones::assign_head_facial_uvs(&mut out);
     Ok(out)
 }
 
@@ -245,6 +247,7 @@ pub fn trim_head_bust_base(mesh: &PolyMesh, cut_frac: f64, op_id: u32) -> Result
     if !cut_frac.is_finite() {
         return Err("head_bust_trim requires finite cut_frac".into());
     }
+    let orig_frame = crate::core::primitives::head_zones::HeadZoneFrame::from_mesh(mesh);
     let aabb = mesh.aabb();
     let h = (aabb.max.z - aabb.min.z).max(1e-6);
     let frac = cut_frac.clamp(0.02, 0.20);
@@ -266,6 +269,7 @@ pub fn trim_head_bust_base(mesh: &PolyMesh, cut_frac: f64, op_id: u32) -> Result
             trimmed.sharp_faces.insert(fi);
         }
     }
+    crate::core::primitives::head_zones::assign_head_facial_uvs_with_frame(&mut trimmed, &orig_frame);
     trimmed.vertex_normals.clear();
     trimmed.smooth_angle_deg = mesh.smooth_angle_deg.or(Some(85.0));
     trimmed.weighted_normals = true;
