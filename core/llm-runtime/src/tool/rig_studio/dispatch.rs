@@ -45,6 +45,32 @@ pub async fn execute_rig_studio(workspace_dir: &str, args: &Value) -> Value {
                             .collect();
                     return json!({ "ok": true, "topic": "styles", "schema": "aetheria.style/v1", "styles": styles });
                 }
+                if topic.eq_ignore_ascii_case("packs")
+                    || topic.eq_ignore_ascii_case("constraint_packs")
+                {
+                    let cat =
+                        crate::engine::universal_construction::ConstraintPackCatalog::load_embedded(
+                        );
+                    let packs: Vec<Value> = cat
+                        .packs
+                        .into_iter()
+                        .map(|p| {
+                            json!({
+                                "id": p.id,
+                                "description": p.description,
+                                "roles": p.roles,
+                                "toleranceLevels": p.tolerance_levels,
+                                "constraintCount": p.constraints.len()
+                            })
+                        })
+                        .collect();
+                    return json!({
+                        "ok": true,
+                        "topic": "packs",
+                        "packs": packs,
+                        "spec": crate::engine::universal_construction::grammar::CONSTRUCTION_CONSTRAINTS_SPEC
+                    });
+                }
                 if topic.eq_ignore_ascii_case("plan") {
                     return json!({ "ok": true, "topic": "plan", "schema": "SceneMotionIntent.scenePlan", "fields": ["actors[{id,preset|blueprintPath,pos,yaw}]", "props[{id,kind,pos,color}]", "beats[{id,t,actor,base,intent,expression}]", "camera", "physics", "style"] });
                 }
@@ -81,7 +107,7 @@ pub async fn execute_rig_studio(workspace_dir: &str, args: &Value) -> Value {
                 }
                 return json!({
                     "ok": false,
-                    "error": format!("[CHECK] Unknown describe topic '{topic}'. Use capabilities | styles | plan | forma_pipe | character_forma | forma_compact | forma_gbnf | material | deform | curves | uv | remesh | scene | print.")
+                    "error": format!("[CHECK] Unknown describe topic '{topic}'. Use capabilities | styles | packs | plan | forma_pipe | character_forma | forma_compact | forma_gbnf | material | deform | curves | uv | remesh | scene | print.")
                 });
             }
             json!({
