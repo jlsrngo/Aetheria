@@ -461,6 +461,7 @@ fn universal_multi_topology_construction_ir_benchmark_suite() {
             },
         ],
         constraints: vec![],
+        ..ConstructionIr::default()
     };
     let turret = UnifiedScene::from_construction_ir_with_auto_rig_and_materials(&turret_ir, None)
         .expect("universal turret");
@@ -574,6 +575,7 @@ fn single_authority_e2e_construction_ir_to_export_without_legacy_fallback() {
             },
         ],
         constraints: vec![],
+        ..ConstructionIr::default()
     };
 
     let order = validate_and_order_ir(&ir).expect("valid custom ConstructionIr");
@@ -992,6 +994,7 @@ fn unified_3d_scene_renders_animated_mp4_with_audio_without_html_or_cdp() {
             },
         ],
         constraints: vec![],
+        ..ConstructionIr::default()
     };
     let mut scene = UnifiedScene::from_construction_ir(&ir).expect("build beacon UnifiedScene");
     scene
