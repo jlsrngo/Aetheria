@@ -102,7 +102,7 @@ pub fn make_human_base_mesh(params: &HumanBaseMeshParams, op_id: u32) -> Result<
     mesh.smooth_angle_deg = Some(85.0);
     mesh.weighted_normals = true;
     let levels = params.subsurf_levels.min(2);
-    let out = if levels > 0 {
+    let mut out = if levels > 0 {
         let mut sub = crate::core::ops::subsurf_catmull_clark(&mesh, levels, op_id);
         sub.smooth_angle_deg = Some(85.0);
         sub.weighted_normals = true;
@@ -110,6 +110,8 @@ pub fn make_human_base_mesh(params: &HumanBaseMeshParams, op_id: u32) -> Result<
     } else {
         mesh
     };
+    crate::core::primitives::head_zones::apply_anatomical_face_tint(&mut out);
+    crate::core::primitives::head_zones::assign_head_facial_uvs(&mut out);
     Ok(out)
 }
 

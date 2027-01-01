@@ -104,8 +104,55 @@ pub struct HeadZoneFrame {
 impl HeadZoneFrame {
     pub fn from_mesh(mesh: &PolyMesh) -> Self {
         let aabb = mesh.aabb();
+        let full_h = (aabb.max.z - aabb.min.z).max(1e-6);
+        let full_d = (aabb.max.y - aabb.min.y).max(1e-6);
+
+        if full_h / full_d > 2.4 {
+            let z_cranium = aabb.max.z - 0.11 * full_h;
+            let mut cr_min_x = f64::INFINITY;
+            let mut cr_max_x = f64::NEG_INFINITY;
+            for &v in &mesh.verts {
+                if v.z >= z_cranium {
+                    cr_min_x = cr_min_x.min(v.x);
+                    cr_max_x = cr_max_x.max(v.x);
+                }
+            }
+            let head_hw = if cr_max_x > cr_min_x + 1e-6 {
+                0.5 * (cr_max_x - cr_min_x)
+            } else {
+                0.05276 * full_h
+            };
+            let head_h = (head_hw * 3.2321).clamp(0.12 * full_h, 0.28 * full_h);
+            let z_min = aabb.max.z - head_h;
+            let z_cut = z_min + 0.42 * head_h;
+            let mut c_min_x = f64::INFINITY;
+            let mut c_max_x = f64::NEG_INFINITY;
+            let mut min_y = f64::INFINITY;
+            let mut max_y = f64::NEG_INFINITY;
+            for &v in &mesh.verts {
+                if v.z >= z_min {
+                    min_y = min_y.min(v.y);
+                    max_y = max_y.max(v.y);
+                    if v.z >= z_cut {
+                        c_min_x = c_min_x.min(v.x);
+                        c_max_x = c_max_x.max(v.x);
+                    }
+                }
+            }
+            if c_max_x > c_min_x + 1e-6 && max_y > min_y + 1e-6 {
+                return Self {
+                    cx: 0.5 * (c_min_x + c_max_x),
+                    half_w: 0.5 * (c_max_x - c_min_x),
+                    y_front: min_y,
+                    depth: max_y - min_y,
+                    z_min,
+                    height: head_h,
+                };
+            }
+        }
+
         let z_min = aabb.min.z;
-        let height = (aabb.max.z - aabb.min.z).max(1e-6);
+        let height = full_h;
         let z_cut = z_min + 0.42 * height;
         let mut c_min_x = f64::INFINITY;
         let mut c_max_x = f64::NEG_INFINITY;
@@ -125,7 +172,7 @@ impl HeadZoneFrame {
                 (0.5 * (aabb.max.x - aabb.min.x)).max(1e-6),
             )
         };
-        let depth = (aabb.max.y - aabb.min.y).max(1e-6);
+        let depth = full_d;
         Self {
             cx,
             half_w,
@@ -324,6 +371,114 @@ pub fn apply_head_sculpt_layer(mesh: &PolyMesh, layer: &HeadSculptLayer, _op_id:
     out.smooth_angle_deg = mesh.smooth_angle_deg.or(Some(85.0));
     out.weighted_normals = true;
     Ok(out)
+}
+
+pub(crate) fn apply_anatomical_face_tint(mesh: &mut PolyMesh) {
+    if mesh.verts.is_empty() || mesh.faces.is_empty() {
+        return;
+    }
+    let frame = HeadZoneFrame::from_mesh(mesh);
+    let normals = compute_vertex_normals(mesh);
+    let mut vcols: Vec<[f32; 4]> = Vec::with_capacity(mesh.verts.len());
+
+    for (&p, &n) in mesh.verts.iter().zip(normals.iter()) {
+        if p.z < frame.z_min {
+            vcols.push([1.0, 1.0, 1.0, 1.0]);
+            continue;
+        }
+        let ax = ((p.x - frame.cx) / frame.half_w).abs();
+        let sy = (p.y - frame.y_front) / frame.depth;
+        let sz = (p.z - frame.z_min) / frame.height;
+        let front = smoothstep(-0.05, 0.40, -n.y);
+
+        let lip_x = (1.0 - smoothstep(0.15, 0.25, ax)).clamp(0.0, 1.0);
+        let lip_z = gauss1(sz - 0.352, 0.022);
+        let lip_y = 1.0 - smoothstep(0.12, 0.22, sy);
+        let lip_w = (lip_x * lip_z * lip_y * front).clamp(0.0, 1.0);
+
+        let cheek_w = gauss3(ax, sy, sz, 0.42, 0.20, 0.52, 0.18, 0.16, 0.065) * front;
+        let lid_x = gauss1(ax - 0.34, 0.11);
+        let lid_z = gauss1(sz - 0.640, 0.014);
+        let lid_w = (lid_x * lid_z * lip_y * front).clamp(0.0, 1.0);
+
+        let nost_w = (gauss1(ax - 0.075, 0.04)
+            * gauss1(sz - 0.435, 0.012)
+            * (1.0 - smoothstep(0.08, 0.18, sy))
+            * smoothstep(0.15, 0.65, -n.z))
+        .clamp(0.0, 1.0);
+
+        let mut r = 1.0_f64;
+        let mut g = 1.0_f64;
+        let mut b = 1.0_f64;
+
+        r += (0.94 - r) * (lip_w * 0.65);
+        g += (0.68 - g) * (lip_w * 0.65);
+        b += (0.66 - b) * (lip_w * 0.65);
+
+        r *= 1.0 + 0.02 * cheek_w;
+        g *= 1.0 - 0.045 * cheek_w;
+        b *= 1.0 - 0.055 * cheek_w;
+
+        let ao = (0.14 * lid_w + 0.16 * nost_w).clamp(0.0, 0.26);
+        r *= 1.0 - ao;
+        g *= 1.0 - ao * 1.12;
+        b *= 1.0 - ao * 1.15;
+
+        vcols.push([
+            r.clamp(0.0, 1.0) as f32,
+            g.clamp(0.0, 1.0) as f32,
+            b.clamp(0.0, 1.0) as f32,
+            1.0,
+        ]);
+    }
+
+    for f in &mut mesh.faces {
+        if f.colors.is_empty() {
+            f.colors = f.verts.iter().map(|&vi| vcols[vi]).collect();
+        }
+    }
+}
+
+pub fn assign_head_facial_uvs_with_frame(mesh: &mut PolyMesh, frame: &HeadZoneFrame) {
+    if mesh.verts.is_empty() || mesh.faces.is_empty() {
+        return;
+    }
+    let y_mid = frame.y_front + frame.depth * 0.45;
+    let inv_tau = 1.0 / std::f64::consts::TAU;
+    let inv_h = 1.0 / frame.height.max(1e-6);
+
+    for f in &mut mesh.faces {
+        if f.verts.len() < 3 {
+            continue;
+        }
+        let mut us: Vec<f32> = Vec::with_capacity(f.verts.len());
+        let mut vs: Vec<f32> = Vec::with_capacity(f.verts.len());
+        let mut min_u = f32::INFINITY;
+        let mut max_u = f32::NEG_INFINITY;
+        for &vi in &f.verts {
+            let p = mesh.verts[vi];
+            let theta = (p.x - frame.cx).atan2(-(p.y - y_mid));
+            let u = (0.5 + theta * inv_tau) as f32;
+            let v = ((p.z - frame.z_min) * inv_h) as f32;
+            min_u = min_u.min(u);
+            max_u = max_u.max(u);
+            us.push(u);
+            vs.push(v);
+        }
+        if max_u - min_u > 0.5 {
+            for u in &mut us {
+                if *u < 0.5 {
+                    *u += 1.0;
+                }
+            }
+        }
+        f.uvs = us.into_iter().zip(vs).map(|(u, v)| [u, v]).collect();
+    }
+}
+
+pub fn assign_head_facial_uvs(mesh: &mut PolyMesh) {
+    let frame = HeadZoneFrame::from_mesh(mesh);
+    assign_head_facial_uvs_with_frame(mesh, &frame);
 }
 
 #[cfg(test)]
