@@ -2,6 +2,7 @@
 pub mod evaluate;
 pub mod grammar;
 pub mod ir;
+pub mod measure_doc;
 pub mod packs;
 pub mod planner;
 
@@ -11,6 +12,10 @@ pub use ir::{
     GeometryIntent, ImageReferenceHints, LoftSectionSpec, MaterialSpec, ModifierOp, PackRef,
     PrimitiveKind, RoleBinding, SculptBrushKind, SemanticConstraint, SpatialRelation,
     ToleranceLevel,
+};
+pub use measure_doc::{
+    apply_measure_doc_to_ir, compile_measure_doc, CompiledMeasureConstraints, MeasureDoc,
+    PairRatioSample, PaletteSwatch, SliceWidthSample,
 };
 pub use packs::{
     expand_packs, resolve_constraint_pack, ConstraintPackCatalog, ConstraintPackSpec,
