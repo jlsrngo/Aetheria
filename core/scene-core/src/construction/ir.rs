@@ -1,6 +1,70 @@
 
+use geometry::measure::AnchorRule;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum RoleBinding {
+    Single(String),
+    Group(Vec<String>),
+}
+
+impl RoleBinding {
+    pub fn as_parts(&self) -> Vec<String> {
+        match self {
+            Self::Single(s) => vec![s.clone()],
+            Self::Group(v) => v.clone(),
+        }
+    }
+
+    pub fn first_part(&self) -> Option<&str> {
+        match self {
+            Self::Single(s) => Some(s.as_str()),
+            Self::Group(v) => v.first().map(|s| s.as_str()),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AnchorDef {
+    pub part: String,
+    pub rule: AnchorRule,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ToleranceLevel {
+    #[serde(alias = "strict")]
+    Ketat,
+    #[default]
+    Normal,
+    #[serde(alias = "loose")]
+    Longgar,
+}
+
+impl ToleranceLevel {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Ketat => "ketat",
+            Self::Normal => "normal",
+            Self::Longgar => "longgar",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PackRef {
+    pub name: String,
+    #[serde(default)]
+    pub role_map: BTreeMap<String, RoleBinding>,
+    #[serde(default)]
+    pub scale_role: Option<String>,
+    #[serde(default)]
+    pub tolerance_level: Option<ToleranceLevel>,
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -13,12 +77,39 @@ pub struct ConstructionIr {
     #[serde(default)]
     pub overall_bounds: Option<[f64; 3]>,
     #[serde(default)]
+    pub overall_bounds_tolerance: Option<[f64; 2]>,
+    #[serde(default)]
     pub reference_hints: Option<ImageReferenceHints>,
     #[serde(default)]
     pub materials: BTreeMap<String, MaterialSpec>,
+    #[serde(default)]
+    pub roles: BTreeMap<String, RoleBinding>,
+    #[serde(default)]
+    pub anchors: BTreeMap<String, AnchorDef>,
+    #[serde(default)]
+    pub packs: Vec<PackRef>,
     pub components: Vec<ComponentNode>,
     #[serde(default)]
     pub constraints: Vec<SemanticConstraint>,
+}
+
+impl Default for ConstructionIr {
+    fn default() -> Self {
+        Self {
+            object_id: String::new(),
+            description: String::new(),
+            unit: default_unit(),
+            overall_bounds: None,
+            overall_bounds_tolerance: None,
+            reference_hints: None,
+            materials: BTreeMap::new(),
+            roles: BTreeMap::new(),
+            anchors: BTreeMap::new(),
+            packs: Vec::new(),
+            components: Vec::new(),
+            constraints: Vec::new(),
+        }
+    }
 }
 
 fn default_unit() -> String {
@@ -658,6 +749,51 @@ pub enum SemanticConstraint {
         axis: String,
         min_ratio: f64,
         max_ratio: f64,
+    },
+    Distance {
+        #[serde(default)]
+        id: Option<String>,
+        a: String,
+        b: String,
+        #[serde(default)]
+        axis: Option<String>,
+        min: f64,
+        max: f64,
+    },
+    RatioOfDistances {
+        #[serde(default)]
+        id: Option<String>,
+        num: [String; 2],
+        den: [String; 2],
+        #[serde(default)]
+        axis: Option<String>,
+        min: f64,
+        max: f64,
+    },
+    Count {
+        #[serde(default)]
+        id: Option<String>,
+        role: String,
+        min: usize,
+        max: usize,
+    },
+    Regularity {
+        #[serde(default)]
+        id: Option<String>,
+        group: String,
+        axis: String,
+        #[serde(rename = "maxCv", alias = "max_cv")]
+        max_cv: f64,
+    },
+    Attachment {
+        #[serde(default)]
+        id: Option<String>,
+        #[serde(rename = "childAnchor", alias = "child_anchor")]
+        child_anchor: String,
+        #[serde(rename = "parentPart", alias = "parent_part")]
+        parent_part: String,
+        #[serde(rename = "maxGap", alias = "max_gap", default = "default_contact_gap")]
+        max_gap: f64,
     },
 }
 

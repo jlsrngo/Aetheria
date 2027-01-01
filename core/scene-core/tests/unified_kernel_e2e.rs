@@ -259,6 +259,7 @@ fn unified_character_pipeline_construction_forma_rig_motion_material_render() {
                 max_gap: 0.02,
             },
         ],
+        ..ConstructionIr::default()
     };
 
     let mut scene = UnifiedScene::from_construction_ir(&ir).expect("Construction -> Forma scene");
@@ -516,6 +517,7 @@ fn unified_mechanical_pipeline_construction_forma_motion_material_render() {
                 max_gap: 0.02,
             },
         ],
+        ..ConstructionIr::default()
     };
 
     let mut scene = UnifiedScene::from_construction_ir(&ir).expect("Mechanical IR -> Forma");
@@ -747,6 +749,7 @@ fn fase5_modifier_strokefx_shapekey_brush_sequencer_compositor_wiring() {
             },
         ],
         constraints: vec![],
+        ..ConstructionIr::default()
     };
 
     let mut scene = UnifiedScene::from_construction_ir(&ir).expect("build fase5 scene");

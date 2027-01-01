@@ -172,6 +172,7 @@ fn sample_three_part_ir() -> ConstructionIr {
             },
         ],
         constraints: vec![],
+        ..ConstructionIr::default()
     }
 }
 

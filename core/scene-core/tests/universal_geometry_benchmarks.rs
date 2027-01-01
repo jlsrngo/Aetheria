@@ -124,6 +124,7 @@ fn benchmark_1_simple_primitive_assembly() {
                 max_gap: 0.005,
             },
         ],
+        ..ConstructionIr::default()
     };
 
     let (res, session) = plan_and_build(&ir).expect("bench 1 build");
@@ -279,6 +280,7 @@ fn benchmark_2_complex_organic_object() {
                 tolerance: 0.01,
             },
         ],
+        ..ConstructionIr::default()
     };
 
     let (res, _) = plan_and_build(&ir).expect("bench 2 build");
@@ -507,6 +509,7 @@ fn benchmark_3_human_anatomy() {
                 max_ratio: 0.60,
             },
         ],
+        ..ConstructionIr::default()
     };
 
     let (res, _) = plan_and_build(&ir).expect("bench 3 build");
@@ -747,6 +750,7 @@ fn benchmark_4_complex_anime_character_and_rigged_glb() {
             SemanticConstraint::Contact { a: "head".into(), b: "hair_lock_r".into(), max_gap: 0.015 },
             SemanticConstraint::Symmetry { left: "hair_lock_l".into(), right: "hair_lock_r".into(), axis: "x".into(), tolerance: 0.015 },
         ],
+        ..ConstructionIr::default()
     };
 
     let (res, _session) = plan_and_build(&ir).expect("bench 4 build");
@@ -891,6 +895,7 @@ fn benchmark_5_mechanical_assembly() {
                 max_gap: 0.005,
             },
         ],
+        ..ConstructionIr::default()
     };
 
     let (res, _) = plan_and_build(&ir).expect("bench 5 build");
@@ -1011,6 +1016,7 @@ fn benchmark_6_architectural_structure() {
             SemanticConstraint::Contact { a: "main_walls".into(), b: "roof".into(), max_gap: 0.01 },
             SemanticConstraint::Symmetry { left: "column_l".into(), right: "column_r".into(), axis: "x".into(), tolerance: 0.01 },
         ],
+        ..ConstructionIr::default()
     };
 
     let (res, _) = plan_and_build(&ir).expect("bench 6 build");
@@ -1088,6 +1094,7 @@ fn benchmark_7_complex_curved_surface() {
             ),
         ],
         constraints: vec![],
+        ..ConstructionIr::default()
     };
 
     let (res1, _) = plan_and_build(&ir).expect("bench 7 run 1");
@@ -1187,6 +1194,7 @@ fn benchmark_8_multi_component_spatial_constraints() {
             SemanticConstraint::Contact { a: "core_block".into(), b: "side_pod_l".into(), max_gap: 0.002 },
             SemanticConstraint::Symmetry { left: "side_pod_l".into(), right: "side_pod_r".into(), axis: "x".into(), tolerance: 0.005 },
         ],
+        ..ConstructionIr::default()
     };
 
     let (res, _) = plan_and_build(&ir).expect("bench 8 build");

@@ -246,6 +246,7 @@ fn universal_pipeline_organic_character_uses_all_8_engines_without_character_spe
             },
         ],
         constraints: vec![],
+        ..ConstructionIr::default()
     };
 
     let rig_script = r#"
@@ -482,6 +483,7 @@ fn universal_pipeline_sculpted_prop_and_mechanical_assembly() {
             },
         ],
         constraints: vec![],
+        ..ConstructionIr::default()
     };
 
     let prop_mat_doc = r#"{
@@ -582,6 +584,7 @@ fn universal_pipeline_sculpted_prop_and_mechanical_assembly() {
             },
         ],
         constraints: vec![],
+        ..ConstructionIr::default()
     };
 
     let mech_mat_doc = r#"{

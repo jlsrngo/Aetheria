@@ -211,3 +211,151 @@ async fn rig_studio_unified_character_action_builds_from_prompt_and_exports_glb(
 
     let _ = std::fs::remove_dir_all(&tmp);
 }
+
+#[tokio::test]
+async fn rig_studio_describe_packs_and_universal_build_returns_structured_constraints() {
+    let tmp = std::env::temp_dir().join(format!("aetheria_packs_tool_{}", now_ms()));
+    let _ = std::fs::create_dir_all(&tmp);
+    let ws = tmp.to_string_lossy().to_string();
+
+    let described = execute_rig_studio(
+        &ws,
+        &json!({
+            "action": "describe",
+            "topic": "packs"
+        }),
+    )
+    .await;
+    assert_eq!(described["ok"], true, "describe packs failed: {described:?}");
+    let packs = described["packs"].as_array().expect("packs array");
+    let pack_names: Vec<&str> = packs
+        .iter()
+        .filter_map(|p| p["id"].as_str())
+        .collect();
+    for expected in ["table", "skeleton", "humanoid", "quadruped"] {
+        assert!(
+            pack_names.contains(&expected),
+            "missing pack {expected} in {pack_names:?}"
+        );
+    }
+    assert!(
+        described["spec"]
+            .as_str()
+            .is_some_and(|s| s.contains("overallBoundsTolerance") && s.contains("packs"))
+    );
+
+    let make_table = |leg_fr_h: f64, try_loosen: bool| {
+        let constraints = if try_loosen {
+            json!([
+                {
+                    "type": "ratioOfDistances",
+                    "id": "leg_fr_vs_fl_height",
+                    "num": ["leg_fr_top", "leg_fr_bot"],
+                    "den": ["leg_fl_top", "leg_fl_bot"],
+                    "min": 0.10,
+                    "max": 2.00
+                }
+            ])
+        } else {
+            json!([])
+        };
+        json!({
+            "objectId": "test_table",
+            "description": "Four-leg table",
+            "unit": "m",
+            "roles": {
+                "top": "table_top",
+                "leg_fl": "leg_fl",
+                "leg_fr": "leg_fr",
+                "leg_bl": "leg_bl",
+                "leg_br": "leg_br",
+                "legs": ["leg_fl", "leg_fr", "leg_bl", "leg_br"]
+            },
+            "packs": [{ "name": "table", "toleranceLevel": "normal" }],
+            "materials": {
+                "wood": { "color": [0.55, 0.36, 0.22], "metallic": 0.0, "roughness": 0.65 }
+            },
+            "components": [
+                {
+                    "id": "leg_fl",
+                    "role": "leg_fl",
+                    "geometry": { "kind": "primitive", "primitive": "box", "dims": [0.06, 0.06, 0.72] },
+                    "placement": { "mode": "absolute", "position": [-0.52, -0.32, 0.36] },
+                    "material": "wood"
+                },
+                {
+                    "id": "leg_fr",
+                    "role": "leg_fr",
+                    "geometry": { "kind": "primitive", "primitive": "box", "dims": [0.06, 0.06, leg_fr_h] },
+                    "placement": { "mode": "absolute", "position": [0.52, -0.32, leg_fr_h * 0.5] },
+                    "material": "wood"
+                },
+                {
+                    "id": "leg_bl",
+                    "role": "leg_bl",
+                    "geometry": { "kind": "primitive", "primitive": "box", "dims": [0.06, 0.06, 0.72] },
+                    "placement": { "mode": "absolute", "position": [-0.52, 0.32, 0.36] },
+                    "material": "wood"
+                },
+                {
+                    "id": "leg_br",
+                    "role": "leg_br",
+                    "geometry": { "kind": "primitive", "primitive": "box", "dims": [0.06, 0.06, 0.72] },
+                    "placement": { "mode": "absolute", "position": [0.52, 0.32, 0.36] },
+                    "material": "wood"
+                },
+                {
+                    "id": "table_top",
+                    "role": "top",
+                    "geometry": { "kind": "primitive", "primitive": "box", "dims": [1.20, 0.80, 0.04] },
+                    "placement": { "mode": "absolute", "position": [0.0, 0.0, 0.74] },
+                    "material": "wood"
+                }
+            ],
+            "constraints": constraints
+        })
+    };
+
+    let out_ok = execute_rig_studio(
+        &ws,
+        &json!({
+            "action": "universal_build",
+            "constructionIr": make_table(0.72, false)
+        }),
+    )
+    .await;
+    assert_eq!(out_ok["ok"], true, "valid table failed: {out_ok:?}");
+    assert_eq!(out_ok["allConstraintsPassed"], true);
+    let results_ok = out_ok["constraintResults"].as_array().expect("constraintResults array");
+    assert!(!results_ok.is_empty());
+    assert!(results_ok.iter().all(|r| r["passed"] == true));
+
+    let out_bad = execute_rig_studio(
+        &ws,
+        &json!({
+            "action": "universal_build",
+            "constructionIr": make_table(0.50, true)
+        }),
+    )
+    .await;
+    assert_eq!(out_bad["ok"], false, "corrupted table must fail even with loosening override: {out_bad:?}");
+    assert_eq!(out_bad["allConstraintsPassed"], false);
+    let warnings = out_bad["warnings"].as_array().expect("warnings array");
+    assert!(
+        warnings
+            .iter()
+            .filter_map(Value::as_str)
+            .any(|w| w.contains("[CHECK]") && w.contains("leg_fr_vs_fl_height")),
+        "expected tolerance lock [CHECK] warning, got {warnings:?}"
+    );
+    let results_bad = out_bad["constraintResults"].as_array().expect("constraintResults array");
+    let failed_ratio = results_bad
+        .iter()
+        .find(|r| r["id"].as_str().is_some_and(|id| id.contains("leg_fr_vs_fl_height")))
+        .expect("leg_fr_vs_fl_height result");
+    assert_eq!(failed_ratio["passed"], false);
+    assert!(failed_ratio["measured"].as_f64().unwrap_or(0.0) < 0.75);
+    assert!(failed_ratio["error"].as_f64().unwrap_or(0.0) < 0.0);
+
+    let _ = std::fs::remove_dir_all(&tmp);
+}
