@@ -160,7 +160,8 @@ pub use core::visual_effects::{composite_runtime_effects_rgba, composite_visual_
 pub use core::volume_sim::{VolumeEmitter, VolumeGrid3D, VolumeSimConfig};
 pub use core::world::{SimulationWorld, WorldSnapshot};
 pub use core::xpbd_softbody::{
-    apply_pose_driven_cloth_folds_to_buffers, evaluate_xpbd_strand_chain, PoseClothFoldParams,
-    XpbdCapsuleCollider, XpbdDihedralBendConstraint, XpbdEdgeConstraint, XpbdLraConstraint,
-    XpbdSkinBackstop, XpbdSoftBody, XpbdSoftBodyConfig, XpbdSphereCollider, XpbdStrandParams,
+    apply_pose_driven_cloth_folds_to_buffers, drape_garment_over_body, evaluate_xpbd_strand_chain,
+    GarmentDrapeConfig, PoseClothFoldParams, XpbdCapsuleCollider, XpbdDihedralBendConstraint,
+    XpbdEdgeConstraint, XpbdLraConstraint, XpbdSkinBackstop, XpbdSoftBody, XpbdSoftBodyConfig,
+    XpbdSphereCollider, XpbdStrandParams,
 };
