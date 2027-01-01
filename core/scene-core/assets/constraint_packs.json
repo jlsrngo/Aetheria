@@ -1,0 +1,271 @@
+{
+  "version": 1,
+  "packs": [
+    {
+      "id": "table",
+      "description": "Hard-surface four-legged table: equal leg heights, mirror symmetry, grounded legs, tabletop attached to leg tops.",
+      "toleranceLevels": {
+        "ketat": 0.6,
+        "normal": 1.0,
+        "longgar": 1.5
+      },
+      "roles": ["top", "leg_fl", "leg_fr", "leg_bl", "leg_br", "legs"],
+      "anchors": {
+        "leg_fl_bot": { "part": "leg_fl", "rule": { "kind": "extremum", "axis": "z", "dir": "min" } },
+        "leg_fl_top": { "part": "leg_fl", "rule": { "kind": "extremum", "axis": "z", "dir": "max" } },
+        "leg_fr_bot": { "part": "leg_fr", "rule": { "kind": "extremum", "axis": "z", "dir": "min" } },
+        "leg_fr_top": { "part": "leg_fr", "rule": { "kind": "extremum", "axis": "z", "dir": "max" } },
+        "leg_bl_bot": { "part": "leg_bl", "rule": { "kind": "extremum", "axis": "z", "dir": "min" } },
+        "leg_bl_top": { "part": "leg_bl", "rule": { "kind": "extremum", "axis": "z", "dir": "max" } },
+        "leg_br_bot": { "part": "leg_br", "rule": { "kind": "extremum", "axis": "z", "dir": "min" } },
+        "leg_br_top": { "part": "leg_br", "rule": { "kind": "extremum", "axis": "z", "dir": "max" } },
+        "top_bot": { "part": "top", "rule": { "kind": "extremum", "axis": "z", "dir": "min" } },
+        "top_top": { "part": "top", "rule": { "kind": "extremum", "axis": "z", "dir": "max" } }
+      },
+      "constraints": [
+        { "type": "count", "id": "leg_count", "role": "legs", "min": 4, "max": 4 },
+        { "type": "grounded", "part": "leg_fl", "max_z_offset": 0.015 },
+        { "type": "grounded", "part": "leg_fr", "max_z_offset": 0.015 },
+        { "type": "grounded", "part": "leg_bl", "max_z_offset": 0.015 },
+        { "type": "grounded", "part": "leg_br", "max_z_offset": 0.015 },
+        {
+          "type": "ratioOfDistances",
+          "id": "leg_fr_vs_fl_height",
+          "num": ["leg_fr_bot", "leg_fr_top"],
+          "den": ["leg_fl_bot", "leg_fl_top"],
+          "axis": "z",
+          "min": 0.98,
+          "max": 1.02
+        },
+        {
+          "type": "ratioOfDistances",
+          "id": "leg_bl_vs_fl_height",
+          "num": ["leg_bl_bot", "leg_bl_top"],
+          "den": ["leg_fl_bot", "leg_fl_top"],
+          "axis": "z",
+          "min": 0.98,
+          "max": 1.02
+        },
+        {
+          "type": "ratioOfDistances",
+          "id": "leg_br_vs_fl_height",
+          "num": ["leg_br_bot", "leg_br_top"],
+          "den": ["leg_fl_bot", "leg_fl_top"],
+          "axis": "z",
+          "min": 0.98,
+          "max": 1.02
+        },
+        { "type": "symmetry", "left": "leg_fl", "right": "leg_fr", "axis": "x", "tolerance": 0.015 },
+        { "type": "symmetry", "left": "leg_bl", "right": "leg_br", "axis": "x", "tolerance": 0.015 },
+        { "type": "symmetry", "left": "top", "right": "top", "axis": "x", "tolerance": 0.015 },
+        { "type": "attachment", "id": "leg_fl_to_top", "childAnchor": "leg_fl_top", "parentPart": "top", "maxGap": 0.015 },
+        { "type": "attachment", "id": "leg_fr_to_top", "childAnchor": "leg_fr_top", "parentPart": "top", "maxGap": 0.015 },
+        { "type": "attachment", "id": "leg_bl_to_top", "childAnchor": "leg_bl_top", "parentPart": "top", "maxGap": 0.015 },
+        { "type": "attachment", "id": "leg_br_to_top", "childAnchor": "leg_br_top", "parentPart": "top", "maxGap": 0.015 }
+      ]
+    },
+    {
+      "id": "skeleton",
+      "description": "Human skeletal proportions: cranium-to-height ratio, 12 regular rib pairs, clavicles anchored to sternum, bilateral symmetry, femur and humerus ratios.",
+      "toleranceLevels": {
+        "ketat": 0.65,
+        "normal": 1.0,
+        "longgar": 1.4
+      },
+      "roles": [
+        "cranium",
+        "sternum",
+        "pelvis",
+        "ribs_l",
+        "ribs_r",
+        "clavicle_l",
+        "clavicle_r",
+        "humerus_l",
+        "humerus_r",
+        "femur_l",
+        "femur_r",
+        "tibia_l",
+        "tibia_r"
+      ],
+      "anchors": {
+        "cranium_top": { "part": "cranium", "rule": { "kind": "extremum", "axis": "z", "dir": "max" } },
+        "cranium_bot": { "part": "cranium", "rule": { "kind": "extremum", "axis": "z", "dir": "min" } },
+        "tibia_l_bot": { "part": "tibia_l", "rule": { "kind": "extremum", "axis": "z", "dir": "min" } },
+        "clavicle_l_medial": { "part": "clavicle_l", "rule": { "kind": "extremum", "axis": "x", "dir": "max" } },
+        "clavicle_r_medial": { "part": "clavicle_r", "rule": { "kind": "extremum", "axis": "x", "dir": "min" } },
+        "humerus_l_top": { "part": "humerus_l", "rule": { "kind": "extremum", "axis": "z", "dir": "max" } },
+        "humerus_l_bot": { "part": "humerus_l", "rule": { "kind": "extremum", "axis": "z", "dir": "min" } },
+        "femur_l_top": { "part": "femur_l", "rule": { "kind": "extremum", "axis": "z", "dir": "max" } },
+        "femur_l_bot": { "part": "femur_l", "rule": { "kind": "extremum", "axis": "z", "dir": "min" } }
+      },
+      "constraints": [
+        {
+          "type": "ratioOfDistances",
+          "id": "cranium_to_body_height",
+          "num": ["cranium_bot", "cranium_top"],
+          "den": ["tibia_l_bot", "cranium_top"],
+          "axis": "z",
+          "min": 0.11,
+          "max": 0.16
+        },
+        { "type": "count", "id": "rib_count_l", "role": "ribs_l", "min": 12, "max": 12 },
+        { "type": "count", "id": "rib_count_r", "role": "ribs_r", "min": 12, "max": 12 },
+        { "type": "regularity", "id": "rib_spacing_l", "group": "ribs_l", "axis": "z", "maxCv": 0.18 },
+        { "type": "regularity", "id": "rib_spacing_r", "group": "ribs_r", "axis": "z", "maxCv": 0.18 },
+        { "type": "attachment", "id": "clavicle_l_sternum", "childAnchor": "clavicle_l_medial", "parentPart": "sternum", "maxGap": 0.025 },
+        { "type": "attachment", "id": "clavicle_r_sternum", "childAnchor": "clavicle_r_medial", "parentPart": "sternum", "maxGap": 0.025 },
+        { "type": "symmetry", "left": "clavicle_l", "right": "clavicle_r", "axis": "x", "tolerance": 0.025 },
+        { "type": "symmetry", "left": "humerus_l", "right": "humerus_r", "axis": "x", "tolerance": 0.025 },
+        { "type": "symmetry", "left": "femur_l", "right": "femur_r", "axis": "x", "tolerance": 0.025 },
+        { "type": "symmetry", "left": "tibia_l", "right": "tibia_r", "axis": "x", "tolerance": 0.025 },
+        {
+          "type": "ratioOfDistances",
+          "id": "femur_to_height",
+          "num": ["femur_l_bot", "femur_l_top"],
+          "den": ["tibia_l_bot", "cranium_top"],
+          "axis": "z",
+          "min": 0.22,
+          "max": 0.29
+        },
+        {
+          "type": "ratioOfDistances",
+          "id": "humerus_to_height",
+          "num": ["humerus_l_bot", "humerus_l_top"],
+          "den": ["tibia_l_bot", "cranium_top"],
+          "axis": "z",
+          "min": 0.16,
+          "max": 0.22
+        },
+        { "type": "grounded", "part": "tibia_l", "max_z_offset": 0.02 },
+        { "type": "grounded", "part": "tibia_r", "max_z_offset": 0.02 }
+      ]
+    },
+    {
+      "id": "humanoid",
+      "description": "Generic humanoid body and head proportions: head-to-body ratio, upper-torso shoulder section width, arm and leg length ratios, mirror symmetry.",
+      "toleranceLevels": {
+        "ketat": 0.65,
+        "normal": 1.0,
+        "longgar": 1.4
+      },
+      "roles": ["head", "torso", "arm_l", "arm_r", "leg_l", "leg_r"],
+      "anchors": {
+        "head_top": { "part": "head", "rule": { "kind": "extremum", "axis": "z", "dir": "max" } },
+        "head_bot": { "part": "head", "rule": { "kind": "extremum", "axis": "z", "dir": "min" } },
+        "leg_l_bot": { "part": "leg_l", "rule": { "kind": "extremum", "axis": "z", "dir": "min" } },
+        "leg_l_top": { "part": "leg_l", "rule": { "kind": "extremum", "axis": "z", "dir": "max" } },
+        "arm_l_top": { "part": "arm_l", "rule": { "kind": "extremum", "axis": "z", "dir": "max" } },
+        "arm_l_bot": { "part": "arm_l", "rule": { "kind": "extremum", "axis": "z", "dir": "min" } },
+        "shoulder_l": {
+          "part": "torso",
+          "rule": { "kind": "section_stat", "axis": "z", "at": 0.85, "stat_axis": "x", "stat": "min" }
+        },
+        "shoulder_r": {
+          "part": "torso",
+          "rule": { "kind": "section_stat", "axis": "z", "at": 0.85, "stat_axis": "x", "stat": "max" }
+        }
+      },
+      "constraints": [
+        {
+          "type": "ratioOfDistances",
+          "id": "head_to_body_height",
+          "num": ["head_bot", "head_top"],
+          "den": ["leg_l_bot", "head_top"],
+          "axis": "z",
+          "min": 0.11,
+          "max": 0.16
+        },
+        {
+          "type": "ratioOfDistances",
+          "id": "shoulder_width_to_height",
+          "num": ["shoulder_l", "shoulder_r"],
+          "den": ["leg_l_bot", "head_top"],
+          "min": 0.18,
+          "max": 0.30
+        },
+        {
+          "type": "ratioOfDistances",
+          "id": "arm_to_height",
+          "num": ["arm_l_bot", "arm_l_top"],
+          "den": ["leg_l_bot", "head_top"],
+          "axis": "z",
+          "min": 0.32,
+          "max": 0.45
+        },
+        {
+          "type": "ratioOfDistances",
+          "id": "leg_to_height",
+          "num": ["leg_l_bot", "leg_l_top"],
+          "den": ["leg_l_bot", "head_top"],
+          "axis": "z",
+          "min": 0.42,
+          "max": 0.54
+        },
+        { "type": "symmetry", "left": "torso", "right": "torso", "axis": "x", "tolerance": 0.025 },
+        { "type": "symmetry", "left": "head", "right": "head", "axis": "x", "tolerance": 0.025 },
+        { "type": "symmetry", "left": "arm_l", "right": "arm_r", "axis": "x", "tolerance": 0.025 },
+        { "type": "symmetry", "left": "leg_l", "right": "leg_r", "axis": "x", "tolerance": 0.025 },
+        { "type": "grounded", "part": "leg_l", "max_z_offset": 0.02 },
+        { "type": "grounded", "part": "leg_r", "max_z_offset": 0.02 }
+      ]
+    },
+    {
+      "id": "quadruped",
+      "description": "Generic quadruped proportions: four grounded legs, torso length-to-withers ratio, leg-to-withers ratio, bilateral symmetry, leg-to-torso attachment.",
+      "toleranceLevels": {
+        "ketat": 0.65,
+        "normal": 1.0,
+        "longgar": 1.4
+      },
+      "roles": ["head", "torso", "leg_fl", "leg_fr", "leg_bl", "leg_br", "legs"],
+      "anchors": {
+        "torso_front": { "part": "torso", "rule": { "kind": "extremum", "axis": "y", "dir": "min" } },
+        "torso_back": { "part": "torso", "rule": { "kind": "extremum", "axis": "y", "dir": "max" } },
+        "torso_top": { "part": "torso", "rule": { "kind": "extremum", "axis": "z", "dir": "max" } },
+        "leg_fl_bot": { "part": "leg_fl", "rule": { "kind": "extremum", "axis": "z", "dir": "min" } },
+        "leg_fl_top": { "part": "leg_fl", "rule": { "kind": "extremum", "axis": "z", "dir": "max" } },
+        "leg_bl_top": { "part": "leg_bl", "rule": { "kind": "extremum", "axis": "z", "dir": "max" } },
+        "head_top": { "part": "head", "rule": { "kind": "extremum", "axis": "z", "dir": "max" } },
+        "head_bot": { "part": "head", "rule": { "kind": "extremum", "axis": "z", "dir": "min" } }
+      },
+      "constraints": [
+        { "type": "count", "id": "quadruped_leg_count", "role": "legs", "min": 4, "max": 4 },
+        {
+          "type": "ratioOfDistances",
+          "id": "torso_length_to_withers",
+          "num": ["torso_front", "torso_back"],
+          "den": ["leg_fl_bot", "torso_top"],
+          "min": 0.85,
+          "max": 1.45
+        },
+        {
+          "type": "ratioOfDistances",
+          "id": "leg_to_withers",
+          "num": ["leg_fl_bot", "leg_fl_top"],
+          "den": ["leg_fl_bot", "torso_top"],
+          "axis": "z",
+          "min": 0.42,
+          "max": 0.68
+        },
+        {
+          "type": "ratioOfDistances",
+          "id": "head_to_withers",
+          "num": ["head_bot", "head_top"],
+          "den": ["leg_fl_bot", "torso_top"],
+          "axis": "z",
+          "min": 0.16,
+          "max": 0.34
+        },
+        { "type": "symmetry", "left": "torso", "right": "torso", "axis": "x", "tolerance": 0.025 },
+        { "type": "symmetry", "left": "leg_fl", "right": "leg_fr", "axis": "x", "tolerance": 0.025 },
+        { "type": "symmetry", "left": "leg_bl", "right": "leg_br", "axis": "x", "tolerance": 0.025 },
+        { "type": "attachment", "id": "leg_fl_to_torso", "childAnchor": "leg_fl_top", "parentPart": "torso", "maxGap": 0.025 },
+        { "type": "attachment", "id": "leg_bl_to_torso", "childAnchor": "leg_bl_top", "parentPart": "torso", "maxGap": 0.025 },
+        { "type": "grounded", "part": "leg_fl", "max_z_offset": 0.02 },
+        { "type": "grounded", "part": "leg_fr", "max_z_offset": 0.02 },
+        { "type": "grounded", "part": "leg_bl", "max_z_offset": 0.02 },
+        { "type": "grounded", "part": "leg_br", "max_z_offset": 0.02 }
+      ]
+    }
+  ]
+}
