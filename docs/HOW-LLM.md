@@ -47,6 +47,7 @@ User Instruction
 4. **Preserve workspace isolation.** Never read or write outside the active workspace sandbox (`contains_path`, `resolve_isolated_path`). Keep `workspace/` and `benchmarks/` assets unbundled from the engine.
 5. **Follow the Before-vs-After gate for kernel changes.** Coding agents upgrading core math or shaders must follow [ACCEPTANCE.md](ACCEPTANCE.md) (no `enhanced/` splits; direct human Before-vs-After validation on core patches).
 6. **Verify with real execution, never guess.** Report only observed command outputs, file paths, and symbol names. If a check fails or is skipped, state it explicitly.
+7. **Measurable constraint correction loop (no tolerance loosening).** Use `rig_studio(action: "describe", topic: "packs")` to discover data-driven constraint packs (`ConstraintPackCatalog`). After `universal_build` or `unified_character`, if any item in `constraintResults` has `passed: false`, read its structured `{id, kind, measured, targetMin, targetMax, error, hint}`, modify the **shape/IR geometry or placement** (never loosen pack tolerances — pack locks reject loosening with `[CHECK]` warnings), and rebuild for at most **5 iterations**; if any failure remains after 5 iterations, report the measured numbers vs targets as-is.
 
 ---
 
