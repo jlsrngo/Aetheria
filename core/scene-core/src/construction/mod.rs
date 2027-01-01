@@ -1,14 +1,22 @@
 
+pub mod evaluate;
 pub mod grammar;
 pub mod ir;
+pub mod packs;
 pub mod planner;
 
+pub use evaluate::ConstraintEvalResult;
 pub use ir::{
-    BooleanOpKind, ComponentNode, ConditioningStage, ConstructionIr, DeformKind, GeometryIntent,
-    ImageReferenceHints, LoftSectionSpec, MaterialSpec, ModifierOp, PrimitiveKind, SculptBrushKind,
-    SemanticConstraint, SpatialRelation,
+    AnchorDef, BooleanOpKind, ComponentNode, ConditioningStage, ConstructionIr, DeformKind,
+    GeometryIntent, ImageReferenceHints, LoftSectionSpec, MaterialSpec, ModifierOp, PackRef,
+    PrimitiveKind, RoleBinding, SculptBrushKind, SemanticConstraint, SpatialRelation,
+    ToleranceLevel,
 };
-pub use planner::{plan_and_build, plan_and_build_session, ConstraintEvalResult, ConstructionBuildResult};
+pub use packs::{
+    expand_packs, resolve_constraint_pack, ConstraintPackCatalog, ConstraintPackSpec,
+    EffectiveConstraint, ExpandedPackPlan,
+};
+pub use planner::{plan_and_build, plan_and_build_session, ConstructionBuildResult};
 
 #[cfg(test)]
 mod tests {
@@ -20,10 +28,6 @@ mod tests {
         let ir = ConstructionIr {
             object_id: "cyclic".into(),
             description: "invalid cycle".into(),
-            unit: "m".into(),
-            overall_bounds: None,
-            reference_hints: None,
-            materials: BTreeMap::new(),
             components: vec![
                 ComponentNode {
                     id: "a".into(),
@@ -54,7 +58,7 @@ mod tests {
                     rig_group: None,
                 },
             ],
-            constraints: vec![],
+            ..ConstructionIr::default()
         };
         let err = plan_and_build(&ir).err().expect("cycle should be rejected");
         assert!(err.contains("cycle"), "unexpected error: {err}");
@@ -76,9 +80,6 @@ mod tests {
         let ir = ConstructionIr {
             object_id: "pedestal_assembly".into(),
             description: "Base plate with centered shaft and top cap".into(),
-            unit: "m".into(),
-            overall_bounds: None,
-            reference_hints: None,
             materials: mats,
             components: vec![
                 ComponentNode {
@@ -131,6 +132,7 @@ mod tests {
                     max_gap: 0.005,
                 },
             ],
+            ..ConstructionIr::default()
         };
 
         let (res, session) = plan_and_build(&ir).expect("assembly build");

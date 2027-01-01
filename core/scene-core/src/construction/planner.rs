@@ -1,31 +1,23 @@
 
+use crate::bridges::forma_bridge::FormaSceneSession;
+use crate::bridges::hullyeah_bridge::{
+    hullyeah_condition_forma_mesh, ConditioningProvenance,
+};
+use crate::construction::evaluate::evaluate_all_constraints;
+pub use crate::construction::evaluate::ConstraintEvalResult;
 use crate::universal_construction::grammar::{
     emit_geometry_expr, emit_material_stage, emit_modifier_stage_opt,
     materialize_direct_geometry_intent, validate_and_order_ir,
 };
 use crate::universal_construction::ir::{
-    ConditioningStage, ConstructionIr, ModifierOp, SemanticConstraint, SpatialRelation,
+    ConditioningStage, ConstructionIr, ModifierOp, SpatialRelation,
 };
-use crate::bridges::forma_bridge::FormaSceneSession;
-use crate::bridges::hullyeah_bridge::{
-    hullyeah_condition_forma_mesh, ConditioningProvenance,
-};
-use geometry::core::quality::{
-    evaluate_assembly_contacts, evaluate_geometry_quality, GeometryQualityReport,
-};
+use geometry::core::quality::{evaluate_geometry_quality, GeometryQualityReport};
 use geometry::core::PolyMesh;
 use geometry::lang::session::FormaSession;
 use geometry::lang::Dialect;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ConstraintEvalResult {
-    pub kind: String,
-    pub summary: String,
-    pub passed: bool,
-}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -35,6 +27,8 @@ pub struct ConstructionBuildResult {
     pub build_order: Vec<String>,
     pub part_qualities: BTreeMap<String, GeometryQualityReport>,
     pub constraint_results: Vec<ConstraintEvalResult>,
+    #[serde(default)]
+    pub warnings: Vec<String>,
     pub all_parts_passed: bool,
     pub all_constraints_passed: bool,
     pub overall_passed: bool,
@@ -54,17 +48,8 @@ fn fmt_num(v: f64) -> String {
 }
 
 fn part_bbox(mesh: &PolyMesh) -> ([f64; 3], [f64; 3]) {
-    let mut mn = [f64::INFINITY; 3];
-    let mut mx = [f64::NEG_INFINITY; 3];
-    for v in &mesh.verts {
-        mn[0] = mn[0].min(v.x);
-        mn[1] = mn[1].min(v.y);
-        mn[2] = mn[2].min(v.z);
-        mx[0] = mx[0].max(v.x);
-        mx[1] = mx[1].max(v.y);
-        mx[2] = mx[2].max(v.z);
-    }
-    (mn, mx)
+    let bb = mesh.aabb();
+    ([bb.min.x, bb.min.y, bb.min.z], [bb.max.x, bb.max.y, bb.max.z])
 }
 
 pub fn plan_and_build_session(
@@ -330,115 +315,6 @@ pub fn plan_and_build_session(
         parts_map.insert(name.clone(), (**mesh_arc).clone());
     }
 
-    let mut constraint_results = Vec::with_capacity(ir.constraints.len());
-    let mut all_constraints_passed = true;
-
-    for c in &ir.constraints {
-        let res = match c {
-            SemanticConstraint::Contact { a, b, max_gap } => {
-                let checks =
-                    evaluate_assembly_contacts(&parts_map, &[(a.as_str(), b.as_str())], *max_gap);
-                let chk = &checks[0];
-                ConstraintEvalResult {
-                    kind: "contact".into(),
-                    summary: format!(
-                        "{a} <-> {b}: dist={:.4} (max={:.4}, intersecting={})",
-                        chk.min_distance, chk.max_allowed_gap, chk.intersecting
-                    ),
-                    passed: chk.passed,
-                }
-            }
-            SemanticConstraint::Grounded { part, max_z_offset } => {
-                if let Some((mn, _)) = part_bboxes.get(part) {
-                    let z0 = mn[2].abs();
-                    ConstraintEvalResult {
-                        kind: "grounded".into(),
-                        summary: format!("{part}: min_z={:.4} (|z|<={:.4})", mn[2], max_z_offset),
-                        passed: z0 <= *max_z_offset,
-                    }
-                } else {
-                    ConstraintEvalResult {
-                        kind: "grounded".into(),
-                        summary: format!("{part}: part not found"),
-                        passed: false,
-                    }
-                }
-            }
-            SemanticConstraint::Symmetry {
-                left,
-                right,
-                axis,
-                tolerance,
-            } => {
-                let ax = match axis.to_ascii_lowercase().as_str() {
-                    "x" => 0,
-                    "y" => 1,
-                    _ => 2,
-                };
-                match (part_bboxes.get(left), part_bboxes.get(right)) {
-                    (Some((lmn, lmx)), Some((rmn, rmx))) => {
-                        let lc = 0.5 * (lmn[ax] + lmx[ax]);
-                        let rc = 0.5 * (rmn[ax] + rmx[ax]);
-                        let l_span = lmx[ax] - lmn[ax];
-                        let r_span = rmx[ax] - rmn[ax];
-                        let center_err = (lc + rc).abs();
-                        let span_err = (l_span - r_span).abs();
-                        let ok = center_err <= *tolerance && span_err <= *tolerance;
-                        ConstraintEvalResult {
-                            kind: "symmetry".into(),
-                            summary: format!(
-                                "{left} vs {right} ({axis}): center_err={center_err:.4}, span_err={span_err:.4}"
-                            ),
-                            passed: ok,
-                        }
-                    }
-                    _ => ConstraintEvalResult {
-                        kind: "symmetry".into(),
-                        summary: format!("{left} vs {right}: missing part"),
-                        passed: false,
-                    },
-                }
-            }
-            SemanticConstraint::ProportionRatio {
-                a,
-                b,
-                axis,
-                min_ratio,
-                max_ratio,
-            } => {
-                let ax = match axis.to_ascii_lowercase().as_str() {
-                    "x" => 0,
-                    "y" => 1,
-                    _ => 2,
-                };
-                match (part_bboxes.get(a), part_bboxes.get(b)) {
-                    (Some((amn, amx)), Some((bmn, bmx))) => {
-                        let sa = (amx[ax] - amn[ax]).max(1e-9);
-                        let sb = (bmx[ax] - bmn[ax]).max(1e-9);
-                        let ratio = sa / sb;
-                        let ok = ratio >= *min_ratio && ratio <= *max_ratio;
-                        ConstraintEvalResult {
-                            kind: "proportionRatio".into(),
-                            summary: format!(
-                                "{a}/{b} ({axis}): ratio={ratio:.3} in [{min_ratio:.3}, {max_ratio:.3}]"
-                            ),
-                            passed: ok,
-                        }
-                    }
-                    _ => ConstraintEvalResult {
-                        kind: "proportionRatio".into(),
-                        summary: format!("{a}/{b}: missing part"),
-                        passed: false,
-                    },
-                }
-            }
-        };
-        if !res.passed {
-            all_constraints_passed = false;
-        }
-        constraint_results.push(res);
-    }
-
     let (global_min, global_max) = if part_bboxes.is_empty() {
         ([0.0; 3], [0.0; 3])
     } else {
@@ -458,47 +334,14 @@ pub fn plan_and_build_session(
         (global_max[2] - global_min[2]).max(0.0),
     ];
 
-    if let Some(expected) = ir.overall_bounds {
-        let valid = expected.iter().all(|v| v.is_finite() && *v > 0.0);
-        let ratio_ok = valid
-            && (0..3).all(|k| {
-                let r = assembly_bounds[k] / expected[k].max(1e-9);
-                (0.15..=3.0).contains(&r)
-            });
-        let res = ConstraintEvalResult {
-            kind: "overallBounds".into(),
-            summary: format!(
-                "actual=[{:.3}, {:.3}, {:.3}] expected=[{:.3}, {:.3}, {:.3}]",
-                assembly_bounds[0],
-                assembly_bounds[1],
-                assembly_bounds[2],
-                expected[0],
-                expected[1],
-                expected[2]
-            ),
-            passed: ratio_ok,
-        };
-        if !res.passed {
-            all_constraints_passed = false;
-        }
-        constraint_results.push(res);
-    }
-
-    if let Some(ref hints) = ir.reference_hints {
-        if hints.bilateral_symmetry && !part_bboxes.is_empty() {
-            let x_mid = 0.5 * (global_min[0] + global_max[0]);
-            let sym_ok = x_mid.abs() <= 0.25 * assembly_bounds[0].max(0.1);
-            let res = ConstraintEvalResult {
-                kind: "bilateralSymmetryHint".into(),
-                summary: format!("assembly X midpoint={x_mid:.4} (width={:.4})", assembly_bounds[0]),
-                passed: sym_ok,
-            };
-            if !res.passed {
-                all_constraints_passed = false;
-            }
-            constraint_results.push(res);
-        }
-    }
+    let (constraint_results, warnings, all_constraints_passed) = evaluate_all_constraints(
+        ir,
+        &parts_map,
+        &part_bboxes,
+        assembly_bounds,
+        global_min,
+        global_max,
+    )?;
 
     let overall_passed = all_parts_passed && all_constraints_passed;
     let result = ConstructionBuildResult {
@@ -507,6 +350,7 @@ pub fn plan_and_build_session(
         build_order,
         part_qualities,
         constraint_results,
+        warnings,
         all_parts_passed,
         all_constraints_passed,
         overall_passed,
