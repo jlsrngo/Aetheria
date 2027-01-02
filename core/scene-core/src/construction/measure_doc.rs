@@ -255,7 +255,7 @@ pub fn compile_measure_doc(
     }
 
     if doc.symmetry_x.is_some_and(|s| s >= 0.85) {
-        let sym_tol = (h * 0.03).clamp(0.005, 0.04);
+        let sym_tol = (h * tol * 0.5).max(1e-4);
         constraints.push(SemanticConstraint::Symmetry {
             left: part.to_string(),
             right: part.to_string(),

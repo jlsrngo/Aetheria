@@ -1316,7 +1316,7 @@ pub fn emit_material_stage(name: &str, mat: &MaterialSpec) -> String {
         format!("name=\"{name}\""),
         format!("color=({}, {}, {})", fmt_num(r), fmt_num(g), fmt_num(b)),
         format!("metallic={}", fmt_num(mat.metallic.clamp(0.0, 1.0))),
-        format!("roughness={}", fmt_num(mat.roughness.clamp(0.04, 1.0))),
+        format!("roughness={}", fmt_num(mat.roughness.clamp(0.0, 1.0))),
     ];
     if (mat.alpha - 1.0).abs() > 1e-4 {
         parts.push(format!("alpha={}", fmt_num(mat.alpha.clamp(0.0, 1.0))));

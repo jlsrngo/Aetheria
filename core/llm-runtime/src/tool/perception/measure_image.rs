@@ -153,7 +153,14 @@ pub fn measure_dynamic_image_to_doc(
         landmarks,
         pair_ratios,
         palette,
-        default_tolerance: default_tolerance.clamp(0.02, 0.35),
+        default_tolerance: if default_tolerance.is_finite()
+            && default_tolerance > 0.0
+            && default_tolerance < 0.5
+        {
+            default_tolerance
+        } else {
+            0.08
+        },
     }
 }
 
