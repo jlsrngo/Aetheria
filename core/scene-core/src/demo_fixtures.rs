@@ -435,6 +435,7 @@ pub fn build_canonical_humanoid_fixture_with_style(
             ),
         ],
         constraints: vec![],
+        ..ConstructionIr::default()
     };
 
     let rig_script = format!(

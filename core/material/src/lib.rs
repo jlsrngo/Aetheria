@@ -15,8 +15,11 @@ pub use core::bake::{
 pub use core::blend::{blend1, blend3, lum, mix3, rnm, BlendMode};
 pub use core::evaluator::{CompiledGraph, EvalResult, SurfaceSample};
 pub use core::facial_surface::{
-    bake_anchored_visage_on_mesh, compile_anchored_visage, synthesize_facial_surface_png,
-    synthesize_facial_surface_rgba, FacialExpression, FacialSurfaceParams, FacialSurfaceStyle,
+    bake_anchored_visage_on_mesh, compile_anchored_visage, synthesize_dermis_pbr_maps,
+    synthesize_fabric_pbr_maps, synthesize_facial_surface_png, synthesize_facial_surface_rgba,
+    synthesize_facial_zone_pbr_maps, synthesize_fiber_strand_pbr_maps, synthesize_iris_pbr_maps,
+    CharacterPbrMaps, FacialExpression, FacialSurfaceParams, FacialSurfaceStyle,
+    FacialZonePbrParams,
 };
 pub use core::generators::{
     box_blur_scalar_3pass, compute_dripping_field, compute_uv_border_distance, evaluate_generator,

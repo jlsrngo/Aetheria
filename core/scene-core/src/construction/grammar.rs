@@ -416,6 +416,15 @@ fn validate_geometry_intent(intent: &GeometryIntent, ctx: &str) -> Result<(), St
             check_pos(*max_width, &format!("{ctx}.max_width"))?;
             Ok(())
         }
+        GeometryIntent::ParametricSpec { builder, spec, .. } => {
+            if builder.trim().is_empty() {
+                return Err(format!("[CHECK] {ctx}.builder must not be empty"));
+            }
+            if !spec.is_object() {
+                return Err(format!("[CHECK] {ctx}.spec must be a JSON object"));
+            }
+            Ok(())
+        }
     }
 }
 
@@ -550,8 +559,93 @@ pub fn validate_and_order_ir(ir: &ConstructionIr) -> Result<Vec<usize>, String> 
     if order.len() != n {
         return Err("[CHECK] cycle detected in component hierarchy/placement DAG".into());
     }
+
+    if let Some([lo, hi]) = ir.overall_bounds_tolerance {
+        if !lo.is_finite() || !hi.is_finite() || lo <= 0.0 || hi < lo {
+            return Err(format!(
+                "[CHECK] invalid overallBoundsTolerance [{lo}, {hi}] (expected 0 < min <= max)"
+            ));
+        }
+    }
+
+    for (idx, p) in ir.packs.iter().enumerate() {
+        if p.name.trim().is_empty() {
+            return Err(format!("[CHECK] packs[{idx}].name cannot be empty"));
+        }
+        if !p.name.trim().ends_with(".json") {
+            let cat = crate::construction::packs::ConstraintPackCatalog::load_embedded();
+            if cat.find(&p.name).is_none() {
+                return Err(format!(
+                    "[CHECK] packs[{idx}] unknown pack '{}' (valid: {:?})",
+                    p.name,
+                    cat.list_ids()
+                ));
+            }
+        }
+    }
+
+    for (aname, adef) in &ir.anchors {
+        if aname.trim().is_empty() {
+            return Err("[CHECK] anchor name cannot be empty".into());
+        }
+        if adef.part.trim().is_empty() {
+            return Err(format!("[CHECK] anchor '{aname}' part/role cannot be empty"));
+        }
+    }
+
+    for (ci, c) in ir.constraints.iter().enumerate() {
+        match c {
+            crate::construction::ir::SemanticConstraint::Distance { min, max, .. }
+            | crate::construction::ir::SemanticConstraint::RatioOfDistances { min, max, .. } => {
+                if !min.is_finite() || !max.is_finite() || *min < 0.0 || *max < *min {
+                    return Err(format!(
+                        "[CHECK] constraints[{ci}] requires finite 0 <= min <= max (got [{min}, {max}])"
+                    ));
+                }
+            }
+            crate::construction::ir::SemanticConstraint::Count { min, max, .. } => {
+                if max < min {
+                    return Err(format!(
+                        "[CHECK] constraints[{ci}] count requires min <= max (got [{min}, {max}])"
+                    ));
+                }
+            }
+            crate::construction::ir::SemanticConstraint::Regularity { max_cv, .. } => {
+                if !max_cv.is_finite() || *max_cv < 0.0 {
+                    return Err(format!(
+                        "[CHECK] constraints[{ci}] regularity maxCv must be finite >= 0"
+                    ));
+                }
+            }
+            crate::construction::ir::SemanticConstraint::Attachment { max_gap, .. } => {
+                if !max_gap.is_finite() || *max_gap < 0.0 {
+                    return Err(format!(
+                        "[CHECK] constraints[{ci}] attachment maxGap must be finite >= 0"
+                    ));
+                }
+            }
+            _ => {}
+        }
+    }
+
     Ok(order)
 }
+
+pub const CONSTRUCTION_CONSTRAINTS_SPEC: &str = r#"ConstructionIr Measurable Constraints Schema:
+- roles: { "<role>": "<partId>" | ["<partId>", ...] }
+- anchors: { "<name>": { "part": "<partId|role>", "rule": { "kind": "extremum", "axis": "x|y|z", "dir": "min|max" } | { "kind": "centroid" } | { "kind": "section_stat", "axis": "x|y|z", "at": 0..1, "stat_axis"?: "x|y|z", "stat": "center|min|max" } | { "kind": "b_box_corner", "x": "min|max", "y": "min|max", "z": "min|max" } } }
+- packs: [{ "name": "<packId|workspace.json>", "roleMap": { "<packRole>": "<partId>" | [...] }, "scaleRole"?: "<role>", "toleranceLevel"?: "ketat"|"normal"|"longgar" }]
+- overallBoundsTolerance?: [minRatio, maxRatio] (recommended e.g. [0.85, 1.15])
+- constraints:
+  * { "type": "distance", "id"?, "a": "<anchor>", "b": "<anchor>", "axis"?: "x|y|z", "min", "max" }
+  * { "type": "ratioOfDistances", "id"?, "num": ["<a0>","<a1>"], "den": ["<b0>","<b1>"], "axis"?: "x|y|z", "min", "max" }
+  * { "type": "count", "id"?, "role": "<role>", "min", "max" }
+  * { "type": "regularity", "id"?, "group": "<role>", "axis": "x|y|z", "maxCv" }
+  * { "type": "attachment", "id"?, "childAnchor": "<anchor>", "parentPart": "<partId|role>", "maxGap" }
+  * { "type": "symmetry", "left": "<part|role>", "right": "<part|role>", "axis": "x|y|z", "tolerance" } (surface mirror distance via geometry::measure)
+  * { "type": "contact", "a", "b", "max_gap" } | { "type": "grounded", "part", "max_z_offset" } | { "type": "proportionRatio", "a", "b", "axis", "min_ratio", "max_ratio" }
+- Pack tolerance lock: IR constraints cannot loosen pack tolerances (attempts emit [CHECK] warnings and keep strict pack bounds).
+- Report: ConstraintEvalResult { id, kind, measured, targetMin, targetMax, error, passed, hint, summary, warning? }."#;
 
 pub fn emit_geometry_expr(intent: &GeometryIntent) -> String {
     match intent {
@@ -841,6 +935,7 @@ pub fn emit_geometry_expr(intent: &GeometryIntent) -> String {
         GeometryIntent::OpenSheet { .. } => "# direct:geometry::core::surfaces::make_open_sheet".to_string(),
         GeometryIntent::StrokeFx { .. } => "# direct:geometry::stroke_fx::stroke_to_polymesh".to_string(),
         GeometryIntent::SlashArc { .. } => "# direct:geometry::stroke_fx::generate_slash_arc_mesh".to_string(),
+        GeometryIntent::ParametricSpec { builder, .. } => format!("# direct:parametric_spec:{builder}"),
     }
 }
 
@@ -994,6 +1089,58 @@ pub fn materialize_direct_geometry_intent(
                 op_id,
             )?;
             Ok(Some(mesh))
+        }
+        GeometryIntent::ParametricSpec {
+            builder,
+            spec,
+            ..
+        } => {
+            let key = builder.trim().to_ascii_lowercase();
+            match key.as_str() {
+                "head_form" | "head_bust" | "head_spec" => {
+                    let mut params: geometry::core::primitives::HeadFormParams =
+                        serde_json::from_value(spec.clone()).unwrap_or_default();
+                    if let Some(m) = spec
+                        .get("base")
+                        .and_then(|b| b.get("morphs"))
+                        .and_then(|m| m.as_object())
+                    {
+                        if let Some(v) = m.get("scale").and_then(|x| x.as_f64()) {
+                            params.height = (0.24 * v).clamp(0.05, 2.0);
+                        }
+                        if let Some(v) = m.get("jaw_width").and_then(|x| x.as_f64()) {
+                            params.jaw_width = (v * 0.70).clamp(0.40, 1.05);
+                        }
+                        if let Some(v) = m.get("cheek_width").and_then(|x| x.as_f64()) {
+                            params.cheek_fullness = ((v - 0.70) * 0.5).clamp(0.0, 0.5);
+                        }
+                        if let Some(v) = m.get("nose_length").and_then(|x| x.as_f64()) {
+                            params.nose_length = (0.21 * v).clamp(0.08, 0.34);
+                        }
+                        if let Some(v) = m.get("nose_width").and_then(|x| x.as_f64()) {
+                            params.nose_width = (0.16 * v).clamp(0.08, 0.30);
+                        }
+                        if let Some(v) = m.get("nose_proj").and_then(|x| x.as_f64()) {
+                            params.nose_projection = (0.072 * v).clamp(0.02, 0.14);
+                        }
+                        if let Some(v) = m.get("mouth_width").and_then(|x| x.as_f64()) {
+                            params.mouth_width = (0.28 * v).clamp(0.14, 0.46);
+                        }
+                        if let Some(v) = m.get("lip_fullness").and_then(|x| x.as_f64()) {
+                            params.lip_fullness = (0.020 * v).clamp(0.005, 0.06);
+                        }
+                        if let Some(v) = m.get("brow_prominence").and_then(|x| x.as_f64()) {
+                            params.brow_prominence = (0.032 * v).clamp(0.0, 0.08);
+                        }
+                    }
+                    let mesh = geometry::core::primitives::make_head_form(&params, op_id)
+                        .map_err(|e| format!("[CHECK] {e}"))?;
+                    Ok(Some(mesh))
+                }
+                other => Err(format!(
+                    "[CHECK] Unsupported ParametricSpec builder '{other}' (supported: head_form)"
+                )),
+            }
         }
         _ => Ok(None),
     }

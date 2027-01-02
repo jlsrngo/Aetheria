@@ -5,6 +5,7 @@ pub mod features;
 pub mod geometry_set;
 pub mod instancing;
 pub mod invariants;
+pub mod measure;
 pub mod mesh;
 pub mod ops;
 pub mod pointcloud;

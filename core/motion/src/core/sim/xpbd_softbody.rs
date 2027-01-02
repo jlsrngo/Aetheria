@@ -1183,6 +1183,81 @@ pub fn apply_pose_driven_cloth_folds_to_buffers(
     }
 }
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GarmentDrapeConfig {
+    pub steps: usize,
+    pub dt: f32,
+    pub pin_top_frac: f32,
+    pub clearance: f32,
+    pub friction: f32,
+    pub goal_stiffness: f32,
+    pub bend_compliance: f32,
+}
+
+impl Default for GarmentDrapeConfig {
+    fn default() -> Self {
+        Self {
+            steps: 24,
+            dt: 1.0 / 60.0,
+            pin_top_frac: 0.08,
+            clearance: 0.004,
+            friction: 0.45,
+            goal_stiffness: 0.14,
+            bend_compliance: 0.05,
+        }
+    }
+}
+
+pub fn drape_garment_over_body(
+    garment: &PolyMesh,
+    body: &PolyMesh,
+    cfg: &GarmentDrapeConfig,
+) -> PolyMesh {
+    if garment.verts.is_empty() || garment.faces.is_empty() || body.faces.is_empty() {
+        return garment.clone();
+    }
+    let Some(bvh) = super::mesh_collider::MeshBvhCollider::from_poly_mesh(body) else {
+        return garment.clone();
+    };
+    let aabb = garment.aabb();
+    let h = (aabb.max.z - aabb.min.z).max(1e-5);
+    let pin_z = aabb.max.z - (cfg.pin_top_frac.clamp(0.01, 0.45) as f64) * h;
+    let mut pinned: Vec<usize> = Vec::new();
+    for (vi, &v) in garment.verts.iter().enumerate() {
+        if v.z >= pin_z {
+            pinned.push(vi);
+        }
+    }
+
+    let mut sb_cfg = XpbdSoftBodyConfig::default();
+    sb_cfg.gravity = [0.0, 0.0, -9.81];
+    sb_cfg.substeps = 3;
+    sb_cfg.edge_compliance = 2e-4;
+    sb_cfg.bend_compliance = cfg.bend_compliance.max(1e-4);
+    sb_cfg.linear_damping = 0.93;
+    sb_cfg.ground_y = -1000.0;
+    sb_cfg.goal_stiffness = cfg.goal_stiffness.clamp(0.0, 1.0);
+    sb_cfg.lra_max_stretch_factor = 1.05;
+
+    let mut sb = XpbdSoftBody::from_forma_mesh(garment, &pinned, sb_cfg);
+    let dt = cfg.dt.clamp(1.0 / 240.0, 1.0 / 20.0);
+    let steps = cfg.steps.clamp(1, 120);
+    let clearance = cfg.clearance.clamp(0.001, 0.04);
+    let friction = cfg.friction.clamp(0.0, 1.0);
+
+    for _ in 0..steps {
+        sb.step(dt, &[]);
+        sb.collide_mesh_bvh(&bvh, clearance, friction);
+    }
+
+    let mut out = sb.to_forma_mesh(garment);
+    out.vertex_normals.clear();
+    out.smooth_angle_deg = garment.smooth_angle_deg.or(Some(75.0));
+    out.weighted_normals = true;
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1420,4 +1495,40 @@ mod tests {
             "cloth draped on 500+ tri sphere must not penetrate radius=0.45, min_r={min_r}"
         );
     }
+
+    #[test]
+    fn z_up_garment_drape_settles_without_body_penetration() {
+        use geometry::core::primitives::make_sphere;
+        let body = make_sphere(0.25, 20, 14, 1);
+        let mut rows = Vec::new();
+        for r in 0..7 {
+            let z = 0.28 - (r as f64) * 0.08;
+            let mut row = Vec::new();
+            for c in 0..16 {
+                let ang = (c as f64 / 15.0) * std::f64::consts::TAU;
+                let rad = 0.30 + (r as f64) * 0.01;
+                row.push(FVec3::new(rad * ang.cos(), rad * ang.sin(), z));
+            }
+            rows.push(row);
+        }
+        let garment = make_sheet(&rows, 0.004, false, 1).expect("garment sheet");
+        let cfg = GarmentDrapeConfig {
+            steps: 16,
+            pin_top_frac: 0.14,
+            clearance: 0.008,
+            ..GarmentDrapeConfig::default()
+        };
+        let draped = drape_garment_over_body(&garment, &body, &cfg);
+        assert_eq!(draped.verts.len(), garment.verts.len());
+        assert_eq!(draped.faces.len(), garment.faces.len());
+        let mut max_disp = 0.0f64;
+        for (a, b) in garment.verts.iter().zip(draped.verts.iter()) {
+            assert!(b.x.is_finite() && b.y.is_finite() && b.z.is_finite());
+            max_disp = max_disp.max((*b - *a).len());
+            let r = (b.x * b.x + b.y * b.y + b.z * b.z).sqrt();
+            assert!(r >= 0.245, "draped garment vertex penetrated body sphere: r={r}");
+        }
+        assert!(max_disp > 1e-4, "garment did not respond to gravity/drape");
+    }
 }
+

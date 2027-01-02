@@ -252,6 +252,16 @@ pub(crate) fn execute_unified_character_action(workspace_dir: &str, args: &Value
     let entity_count = scene.entities.len();
     let duration_sec = scene.motion_duration_s;
     let obj_id_out = scene.object_id.clone();
+    let (all_constraints_passed, constraint_results, constraint_warnings) =
+        if let Some(ref cr) = scene.construction_result {
+            (
+                cr.all_constraints_passed,
+                cr.constraint_results.clone(),
+                cr.warnings.clone(),
+            )
+        } else {
+            (true, Vec::new(), Vec::new())
+        };
     register_unified_scene(scene_id.clone(), scene);
 
     json!({
@@ -270,7 +280,10 @@ pub(crate) fn execute_unified_character_action(workspace_dir: &str, args: &Value
         "clothMaxDisplacement": cloth_max_displacement,
         "rigHygiene": rig_hygiene,
         "skinQuality": skin_quality,
+        "allConstraintsPassed": all_constraints_passed,
+        "constraintResults": constraint_results,
+        "constraintWarnings": constraint_warnings,
         "exportedGlbPath": exported_path,
-        "output": format!("Built unified 3D character '{}' (sceneId={}, {} parts, {} conditioned, {} baked PBR, ground={}).", obj_id_out, scene_id, entity_count, conditioned_parts.len(), baked_material_count, ground_state)
+        "output": format!("Built unified 3D character '{}' (sceneId={}, {} parts, {} conditioned, {} baked PBR, ground={}, constraintsPassed={}).", obj_id_out, scene_id, entity_count, conditioned_parts.len(), baked_material_count, ground_state, all_constraints_passed)
     })
 }

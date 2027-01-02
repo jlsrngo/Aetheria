@@ -105,6 +105,9 @@ pub(crate) fn execute_universal_build_action(workspace_dir: &str, args: &Value) 
 
     json!({
         "ok": build.overall_passed,
+        "allConstraintsPassed": build.all_constraints_passed,
+        "constraintResults": build.constraint_results,
+        "warnings": build.warnings,
         "build": build,
         "outputPath": exported_path,
         "outputBytes": exported_bytes,
