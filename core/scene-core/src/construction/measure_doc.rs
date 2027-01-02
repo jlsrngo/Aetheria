@@ -500,6 +500,7 @@ mod tests {
             round_decimals: 3,
             default_part_id: "prism".into(),
             default_material: None,
+            forma_pipe_recipe: None,
         };
 
         let mut reg = ParametricBuilderRegistry::with_embedded_catalog();
