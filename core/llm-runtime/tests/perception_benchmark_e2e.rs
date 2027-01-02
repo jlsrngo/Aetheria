@@ -429,7 +429,7 @@ fn generate_perception_benchmark_dataset() {
 
     let manifest = PerceptionManifest {
         version: 1,
-        tolerance_policy: "Provisional un-tuned reporting tolerances (final gate thresholds to be set by Julio)".into(),
+        tolerance_policy: "Confirmed baseline thresholds (0.08 across aspect_ratio, slice_width, landmark; confirmed by Julio on 2027-01-02)".into(),
         real_photo_status: "0, menunggu gambar dari Julio".into(),
         engine_rendered_cases: cases,
         real_photo_cases: vec![],
