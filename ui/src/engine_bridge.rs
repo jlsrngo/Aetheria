@@ -347,3 +347,98 @@ impl EngineClient for EngineBridge {
         rx
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::engine_stub::EngineStub;
+
+    #[test]
+    fn engine_bridge_disconnected_remote_health_and_event_parsing() {
+        let disconnected = EngineBridge::new(None);
+        assert!(!disconnected.is_in_process());
+        let h_off = disconnected.health();
+        assert!(!h_off.connected);
+        assert_eq!(h_off.mode, "disconnected");
+        let err_off = disconnected
+            .dispatch_json("GET", engine_routes::HEALTH, Value::Null)
+            .expect_err("disconnected bridge must reject dispatch");
+        assert!(err_off.contains("not connected"));
+
+        let remote = EngineBridge::new(Some("http://127.0.0.1:4196".to_string()));
+        assert!(!remote.is_in_process());
+        let h_rem = remote.health();
+        assert!(h_rem.connected);
+        assert_eq!(h_rem.mode, "remote");
+        let err_rem = remote
+            .dispatch_json("POST", engine_routes::STUDIO_UNIFIED_RENDER, json!({}))
+            .expect_err("remote bridge without transport must fail");
+        assert!(err_rem.contains("transport unavailable"));
+
+        let (tx, rx) = mpsc::channel();
+        disconnected.emit_event(&tx, "render.done", json!({ "frame": 24 }));
+        let ev = rx.recv().expect("receive emitted event");
+        assert_eq!(ev.kind, "render.done");
+        assert_eq!(ev.payload["frame"], 24);
+
+        let nested = EngineEvent::from_bus_value(json!({
+            "payload": { "type": "audio.sfx" },
+            "data": { "clip": "whoosh.wav" }
+        }));
+        assert_eq!(nested.kind, "audio.sfx");
+        assert_eq!(nested.payload["clip"], "whoosh.wav");
+
+        let fallback = EngineEvent::from_bus_value(json!({ "status": "ok" }));
+        assert_eq!(fallback.kind, "engine.event");
+        assert_eq!(fallback.payload["status"], "ok");
+    }
+
+    #[test]
+    fn engine_stub_dispatches_asset_animation_sfx_and_render_pipeline() {
+        let stub = EngineStub::new();
+        let h = stub.health();
+        assert!(h.connected);
+        assert_eq!(h.mode, "stub");
+
+        let rx = stub.subscribe_events();
+        let ready = rx.recv().expect("stub ready event");
+        assert_eq!(ready.kind, "ready");
+
+        let asset_res = stub
+            .dispatch_json(
+                "POST",
+                engine_routes::STUDIO_UNIFIED_BUILD,
+                json!({ "objectId": "beacon" }),
+            )
+            .expect("asset build route");
+        assert_eq!(asset_res["ok"], true);
+        assert_eq!(asset_res["path"], engine_routes::STUDIO_UNIFIED_BUILD);
+
+        let anim_res = stub
+            .dispatch_json(
+                "POST",
+                engine_routes::STUDIO_MOTION_SAMPLE,
+                json!({ "t": 0.5 }),
+            )
+            .expect("motion sample route");
+        assert_eq!(anim_res["ok"], true);
+        assert_eq!(anim_res["path"], engine_routes::STUDIO_MOTION_SAMPLE);
+
+        let sfx_res = stub
+            .dispatch_json("GET", engine_routes::STUDIO_VOICE_PRESETS, Value::Null)
+            .expect("sfx voice presets route");
+        assert_eq!(sfx_res["ok"], true);
+        assert_eq!(sfx_res["path"], engine_routes::STUDIO_VOICE_PRESETS);
+
+        let render_res = stub
+            .dispatch_json(
+                "POST",
+                engine_routes::STUDIO_UNIFIED_RENDER,
+                json!({ "sceneId": "sc-1", "width": 64, "height": 64 }),
+            )
+            .expect("render route");
+        assert_eq!(render_res["ok"], true);
+        assert_eq!(render_res["path"], engine_routes::STUDIO_UNIFIED_RENDER);
+    }
+}
+
