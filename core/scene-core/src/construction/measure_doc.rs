@@ -421,35 +421,130 @@ mod tests {
     }
 
     #[test]
-    fn parametric_spec_connects_head_form_builder_into_construction_ir() {
-        let ir = ConstructionIr {
-            object_id: "parametric_bust".into(),
-            description: "Head form built via ParametricSpec JSON receiver".into(),
-            components: vec![ComponentNode {
-                id: "bust".into(),
-                role: "bust".into(),
-                parent: None,
-                geometry: GeometryIntent::ParametricSpec {
-                    builder: "head_form".into(),
-                    spec: serde_json::json!({
-                        "height": 0.25,
-                        "width_ratio": 0.74,
-                        "depth_ratio": 0.80,
-                        "jaw_width": 0.76,
-                        "sub": 4
-                    }),
-                    include_attachments: None,
-                },
-                modifiers: vec![],
-                placement: SpatialRelation::default(),
-                material: None,
-                rig_group: None,
-            }],
-            ..ConstructionIr::default()
+    fn generic_parametric_registry_processes_custom_non_organic_builder_from_data_map() {
+        use crate::construction::parametric_maps::{
+            derive_spec_from_measure, ParametricBuilderMap, ParametricBuilderRegistry,
+            ParametricRule,
         };
-        let (res, _session) = plan_and_build(&ir).expect("plan_and_build ParametricSpec");
-        assert!(res.overall_passed, "head_form should be watertight and pass quality: {res:?}");
-        assert!(res.total_vertices > 1000, "expected head_form vertices > 1000, got {}", res.total_vertices);
-        assert!(res.build_order.iter().any(|id| id == "bust"));
+        use geometry::core::primitives::make_box;
+
+        let map = ParametricBuilderMap {
+            id: "test_prism".into(),
+            aliases: vec!["prism_alias".into()],
+            description: "Synthetic test builder".into(),
+            morph_rules: vec![
+                ParametricRule {
+                    param: "sx".into(),
+                    source: "raw.w".into(),
+                    pre_offset: 0.0,
+                    scale: 2.0,
+                    offset: 0.0,
+                    min: 0.1,
+                    max: 4.0,
+                    fallback_source: None,
+                    fallback_scale: 1.0,
+                    fallback_min: None,
+                    fallback_max: None,
+                    divide_by: None,
+                    divide_min: None,
+                },
+                ParametricRule {
+                    param: "sz".into(),
+                    source: "raw.h".into(),
+                    pre_offset: -0.5,
+                    scale: 1.0,
+                    offset: 1.0,
+                    min: 0.2,
+                    max: 3.0,
+                    fallback_source: None,
+                    fallback_scale: 1.0,
+                    fallback_min: None,
+                    fallback_max: None,
+                    divide_by: None,
+                    divide_min: None,
+                },
+            ],
+            measure_rules: vec![
+                ParametricRule {
+                    param: "sz".into(),
+                    source: "reference_height_m".into(),
+                    pre_offset: 0.0,
+                    scale: 1.0,
+                    offset: 0.0,
+                    min: 0.2,
+                    max: 5.0,
+                    fallback_source: None,
+                    fallback_scale: 1.0,
+                    fallback_min: None,
+                    fallback_max: None,
+                    divide_by: None,
+                    divide_min: None,
+                },
+                ParametricRule {
+                    param: "sx".into(),
+                    source: "slice_width@0.50".into(),
+                    pre_offset: 0.0,
+                    scale: 1.0,
+                    offset: 0.0,
+                    min: 0.1,
+                    max: 4.0,
+                    fallback_source: Some("aspect_ratio".into()),
+                    fallback_scale: 1.0,
+                    fallback_min: None,
+                    fallback_max: None,
+                    divide_by: None,
+                    divide_min: None,
+                },
+            ],
+            measure_defaults: serde_json::Map::new(),
+            round_decimals: 3,
+            default_part_id: "prism".into(),
+            default_material: None,
+        };
+
+        let mut reg = ParametricBuilderRegistry::with_embedded_catalog();
+        reg.register_builder(map.clone(), |mapped, op_id| {
+            let sx = mapped.get("sx").and_then(|v| v.as_f64()).unwrap_or(1.0);
+            let sy = mapped.get("sy").and_then(|v| v.as_f64()).unwrap_or(sx);
+            let sz = mapped.get("sz").and_then(|v| v.as_f64()).unwrap_or(1.0);
+            Ok(make_box(sx, sy, sz, op_id))
+        });
+
+        let mesh = reg
+            .materialize(
+                "prism_alias",
+                &serde_json::json!({ "raw": { "w": 0.4, "h": 1.25 }, "sy": 0.5 }),
+                7,
+            )
+            .expect("materialize custom builder");
+        let bb = mesh.aabb();
+        assert!(((bb.max.x - bb.min.x) - 0.8).abs() <= 1e-6);
+        assert!(((bb.max.y - bb.min.y) - 0.5).abs() <= 1e-6);
+        assert!(((bb.max.z - bb.min.z) - 1.75).abs() <= 1e-6);
+
+        let doc = MeasureDoc {
+            version: 1,
+            source: "prism_ref.png".into(),
+            reference_height_m: 1.2,
+            aspect_ratio: 0.5,
+            depth_ratio: Some(0.5),
+            symmetry_x: Some(1.0),
+            slice_widths: vec![SliceWidthSample {
+                z_frac: 0.50,
+                width_ratio: 0.6,
+                center_x_offset: 0.0,
+            }],
+            landmarks: BTreeMap::new(),
+            pair_ratios: vec![],
+            palette: vec![],
+            default_tolerance: 0.08,
+        };
+        let derived = derive_spec_from_measure(&doc, &map, None);
+        let mesh2 = reg
+            .materialize("test_prism", &derived, 8)
+            .expect("materialize from MeasureDoc");
+        let bb2 = mesh2.aabb();
+        assert!(((bb2.max.x - bb2.min.x) - 0.6).abs() <= 1e-6);
+        assert!(((bb2.max.z - bb2.min.z) - 1.2).abs() <= 1e-6);
     }
 }
