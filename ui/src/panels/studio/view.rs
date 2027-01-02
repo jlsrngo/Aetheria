@@ -3,7 +3,7 @@ use crate::components::{
 };
 use crate::panels::studio::{
     AssetBrowserState, ClipEditorState, ClipItem, CompositorNodeItem, CompositorState,
-    GeoNodeItem, GeoNodesState, GpLayerSummary, GreasePencilState, HairSculptState, OutlinerNode,
+    GeoNodesState, GpLayerSummary, GreasePencilState, HairSculptState, OutlinerNode,
     OutlinerState, PhysicsPanelState, PrevisSwapState, RenderJob, RenderJobStatus,
     RenderQueueState, RigMannequinState, RigStudioState, ScriptPanelState, ShaderEditorState,
     ShaderNodeItem, StudioPanelKind, StudioPanelState, StudioPreviewState, StudioViewportState,
@@ -218,6 +218,51 @@ impl StudioPanel {
         self.viewport.orbit_deg = 35.0;
         self.viewport.pitch_deg = 18.0;
         self.request_viewport_render_async(cx);
+    }
+
+    pub fn evaluate_geo_nodes_async(&mut self, cx: &mut Context<Self>) {
+        if self.geo_nodes.evaluating {
+            return;
+        }
+        let graph_json = match self.geo_nodes.build_graph_json() {
+            Ok(v) => v,
+            Err(e) => {
+                self.geo_nodes.last_error = Some(e);
+                cx.notify();
+                return;
+            }
+        };
+        let ws = self.viewport.workspace_root.clone();
+        self.geo_nodes.evaluating = true;
+        self.geo_nodes.last_error = None;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move { super::geo_nodes::evaluate_geo_nodes_sync(graph_json, ws) })
+                .await;
+            let _ = this.update(cx, |panel, cx| {
+                panel.geo_nodes.evaluating = false;
+                match res {
+                    Ok(out) => {
+                        panel.geo_nodes.last_summary = Some(out.summary);
+                        panel.geo_nodes.last_error = None;
+                        panel.geo_nodes.last_output_path = out.output_path.clone();
+                        if let Some(path) = out.output_path {
+                            panel.viewport.selected_model_path = Some(path);
+                            panel.request_viewport_render_async(cx);
+                        } else {
+                            cx.notify();
+                        }
+                    }
+                    Err(err) => {
+                        panel.geo_nodes.last_error = Some(err);
+                        cx.notify();
+                    }
+                }
+            });
+        })
+        .detach();
     }
 
     pub fn request_viewport_render_async(&mut self, cx: &mut Context<Self>) {
@@ -849,38 +894,183 @@ impl StudioPanel {
                 .v_flex()
                 .gap_3()
                 .child(
-                    div().h_flex().gap_2().child(
-                        Button::new("geo-add-node")
-                            .xsmall()
-                            .secondary()
-                            .icon(Icon::new(AssetIcon::Plus).size(px(13.)))
-                            .label("Add Geo Node")
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                let n = this.geo_nodes.nodes.len() + 1;
-                                this.geo_nodes.nodes.push(GeoNodeItem {
-                                    id: format!("gn-{n}"),
-                                    kind: "Transform".to_string(),
-                                    position: [n as f32 * 40.0, 20.0],
-                                });
-                                cx.notify();
-                            })),
-                    ),
+                    div()
+                        .h_flex()
+                        .flex_wrap()
+                        .gap_1()
+                        .child(
+                            Button::new("geo-add-quadsphere")
+                                .xsmall()
+                                .secondary()
+                                .icon(Icon::new(AssetIcon::Plus).size(px(12.)))
+                                .label("QuadSphere")
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.geo_nodes.add_node_preset("quad_sphere");
+                                    cx.notify();
+                                })),
+                        )
+                        .child(
+                            Button::new("geo-add-headform")
+                                .xsmall()
+                                .secondary()
+                                .icon(Icon::new(AssetIcon::Plus).size(px(12.)))
+                                .label("HeadForm")
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.geo_nodes.add_node_preset("head_form");
+                                    cx.notify();
+                                })),
+                        )
+                        .child(
+                            Button::new("geo-add-smoothbool")
+                                .xsmall()
+                                .secondary()
+                                .icon(Icon::new(AssetIcon::Plus).size(px(12.)))
+                                .label("SmoothBool")
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.geo_nodes.add_node_preset("smooth_boolean");
+                                    cx.notify();
+                                })),
+                        )
+                        .child(
+                            Button::new("geo-add-transform")
+                                .xsmall()
+                                .secondary()
+                                .icon(Icon::new(AssetIcon::Plus).size(px(12.)))
+                                .label("Transform")
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.geo_nodes.add_node_preset("transform");
+                                    cx.notify();
+                                })),
+                        )
+                        .child(
+                            Button::new("geo-add-subdiv")
+                                .xsmall()
+                                .secondary()
+                                .icon(Icon::new(AssetIcon::Plus).size(px(12.)))
+                                .label("Subsurf")
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.geo_nodes.add_node_preset("subdivide");
+                                    cx.notify();
+                                })),
+                        )
+                        .child(
+                            Button::new("geo-add-mirror")
+                                .xsmall()
+                                .secondary()
+                                .icon(Icon::new(AssetIcon::Plus).size(px(12.)))
+                                .label("Mirror")
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.geo_nodes.add_node_preset("mirror_mesh");
+                                    cx.notify();
+                                })),
+                        )
+                        .child(
+                            Button::new("geo-eval-viewport")
+                                .xsmall()
+                                .primary()
+                                .label(if self.geo_nodes.evaluating {
+                                    "Evaluating..."
+                                } else {
+                                    "Evaluate -> Viewport"
+                                })
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.evaluate_geo_nodes_async(cx);
+                                })),
+                        ),
                 )
+                .when_some(self.geo_nodes.last_summary.clone(), |el, summary| {
+                    el.child(status_badge(summary, BadgeVariant::Success, cx))
+                })
+                .when_some(self.geo_nodes.last_error.clone(), |el, err| {
+                    el.child(status_badge(err, BadgeVariant::Danger, cx))
+                })
                 .when(self.geo_nodes.nodes.is_empty(), |el| {
                     el.child(card_box(cx).child(empty_state(
-                        "Geometry Nodes",
-                        "Procedural geometry node graph.",
+                        "Procedural Mode (Geometry Nodes)",
+                        "Build a non-destructive node graph (QuadSphere, HeadForm, SmoothBool, Transform, Subsurf, Mirror) and click Evaluate -> Viewport.",
                         cx,
                     )))
                 })
-                .children(self.geo_nodes.nodes.iter().map(|n| {
+                .children(self.geo_nodes.nodes.iter().enumerate().map(|(idx, n)| {
+                    let nid_minus = n.id.clone();
+                    let nid_plus = n.id.clone();
+                    let nid_toggle = n.id.clone();
+                    let nid_del = n.id.clone();
+                    let summary = n.summary_line();
                     card_box(cx).child(
                         div()
-                            .h_flex()
-                            .justify_between()
-                            .items_center()
-                            .child(div().text_sm().child(n.kind.clone()))
-                            .child(status_badge(n.id.clone(), BadgeVariant::Secondary, cx)),
+                            .v_flex()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .h_flex()
+                                    .justify_between()
+                                    .items_center()
+                                    .child(
+                                        div()
+                                            .h_flex()
+                                            .gap_2()
+                                            .items_center()
+                                            .child(div().text_sm().font_semibold().child(n.kind.clone()))
+                                            .child(status_badge(
+                                                n.id.clone(),
+                                                if n.enabled {
+                                                    BadgeVariant::Secondary
+                                                } else {
+                                                    BadgeVariant::Outline
+                                                },
+                                                cx,
+                                            )),
+                                    )
+                                    .child(
+                                        div()
+                                            .h_flex()
+                                            .gap_1()
+                                            .child(
+                                                Button::new(("geo-dec", idx))
+                                                    .xsmall()
+                                                    .secondary()
+                                                    .label("-")
+                                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                                        this.geo_nodes.nudge_primary_param(&nid_minus, -0.01);
+                                                        cx.notify();
+                                                    })),
+                                            )
+                                            .child(
+                                                Button::new(("geo-inc", idx))
+                                                    .xsmall()
+                                                    .secondary()
+                                                    .label("+")
+                                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                                        this.geo_nodes.nudge_primary_param(&nid_plus, 0.01);
+                                                        cx.notify();
+                                                    })),
+                                            )
+                                            .child(
+                                                Button::new(("geo-tog", idx))
+                                                    .xsmall()
+                                                    .secondary()
+                                                    .label(if n.enabled { "On" } else { "Off" })
+                                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                                        this.geo_nodes.toggle_node(&nid_toggle);
+                                                        cx.notify();
+                                                    })),
+                                            )
+                                            .child(
+                                                Button::new(("geo-del", idx))
+                                                    .xsmall()
+                                                    .secondary()
+                                                    .label("×")
+                                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                                        this.geo_nodes.remove_node(&nid_del);
+                                                        cx.notify();
+                                                    })),
+                                            ),
+                                    ),
+                            )
+                            .when(!summary.is_empty(), |row| {
+                                row.child(div().text_xs().child(summary))
+                            }),
                     )
                 }))
                 .into_any_element(),

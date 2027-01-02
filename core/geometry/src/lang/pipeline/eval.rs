@@ -163,6 +163,235 @@ impl<'a> Parser<'a> {
                         .collect(),
                 ));
             }
+            "superellipse" => {
+                let rx = get_num_any(0, &["rx", "w", "width"], None)?.abs().max(1e-5);
+                let ry = get_num_any(1, &["ry", "rf", "front", "d"], Some(rx))?.abs().max(1e-5);
+                let ry_back = kw
+                    .get("ry_back")
+                    .or_else(|| kw.get("rb"))
+                    .or_else(|| kw.get("back"))
+                    .map(|v| v.as_num(&ctx))
+                    .transpose()?
+                    .unwrap_or(ry)
+                    .abs()
+                    .max(1e-5);
+                let y_off = kw
+                    .get("y_off")
+                    .or_else(|| kw.get("offset_y"))
+                    .map(|v| v.as_num(&ctx))
+                    .transpose()?
+                    .unwrap_or(0.0);
+                let power = kw
+                    .get("power")
+                    .or_else(|| kw.get("p"))
+                    .map(|v| v.as_num(&ctx))
+                    .transpose()?
+                    .unwrap_or(1.0)
+                    .clamp(0.2, 4.0);
+                let front_flat = kw
+                    .get("front_flat")
+                    .or_else(|| kw.get("flat"))
+                    .map(|v| v.as_num(&ctx))
+                    .transpose()?
+                    .unwrap_or(0.0)
+                    .clamp(0.0, 0.75);
+                let back_power = kw
+                    .get("back_power")
+                    .map(|v| v.as_num(&ctx))
+                    .transpose()?
+                    .unwrap_or(power)
+                    .clamp(0.2, 4.0);
+                let lobe_amp = kw
+                    .get("lobe_amp")
+                    .or_else(|| kw.get("lobe"))
+                    .map(|v| v.as_num(&ctx))
+                    .transpose()?
+                    .unwrap_or(0.0);
+                let lobe_pos = kw
+                    .get("lobe_pos")
+                    .map(|v| v.as_num(&ctx))
+                    .transpose()?
+                    .unwrap_or(0.56);
+                let lobe_width = kw
+                    .get("lobe_width")
+                    .map(|v| v.as_num(&ctx))
+                    .transpose()?
+                    .unwrap_or(0.34)
+                    .max(0.05);
+                let front_bulge = kw
+                    .get("front_bulge")
+                    .map(|v| v.as_num(&ctx))
+                    .transpose()?
+                    .unwrap_or(0.0);
+                let segs = whole_count(
+                    kw.get("segs")
+                        .or_else(|| kw.get("segments"))
+                        .or_else(|| pos.get(2))
+                        .map(|v| v.as_num(&ctx))
+                        .transpose()?
+                        .unwrap_or(32.0),
+                    &ctx,
+                )?
+                .clamp(6, 128);
+                let mut ring = Vec::with_capacity(segs);
+                for i in 0..segs {
+                    let a = 2.0 * std::f64::consts::PI * (i as f64) / (segs as f64);
+                    let ca = a.cos();
+                    let sa = a.sin();
+                    let sx = if ca >= 0.0 { 1.0 } else { -1.0 };
+                    let mut x = sx * ca.abs().powf(power) * rx;
+                    let y = if sa < 0.0 {
+                        let tf = sa.abs();
+                        let mut yy = -tf.powf((1.0 - front_flat).max(0.15)) * ry;
+                        if lobe_amp.abs() > 1e-9 {
+                            let bump = (-((tf - lobe_pos) / lobe_width).powi(2)).exp();
+                            x += sx * lobe_amp * bump * ca.abs().powf(0.60);
+                        }
+                        yy -= front_bulge * tf * tf * (1.0 - 0.45 * ca * ca);
+                        yy
+                    } else {
+                        let tb = sa;
+                        let yy = tb.powf(back_power) * ry_back;
+                        if lobe_amp.abs() > 1e-9 {
+                            let bump = (-((tb - 0.35) / 0.38).powi(2)).exp();
+                            x += sx * (lobe_amp * 0.40) * bump * ca.abs().powf(0.68);
+                        }
+                        yy
+                    };
+                    ring.push(Val::List(vec![Val::Num(x), Val::Num(y + y_off)]));
+                }
+                return Ok(Val::List(ring));
+            }
+            "project_curve" => {
+                let target_v = kw
+                    .get("target")
+                    .or_else(|| kw.get("other"))
+                    .or_else(|| pos.first())
+                    .cloned()
+                    .ok_or(format!("{ctx}: project_curve requires target=<mesh>"))?;
+                let target = self.mesh_or_union(target_v, &ctx)?;
+                let pts = kw
+                    .get("points")
+                    .or_else(|| kw.get("pts"))
+                    .or_else(|| pos.get(1))
+                    .ok_or(format!("{ctx}: project_curve requires points=[...]"))?
+                    .as_vec3_list(&ctx)?;
+                let offset = kw
+                    .get("offset")
+                    .or_else(|| pos.get(2))
+                    .map(|v| v.as_num(&ctx))
+                    .transpose()?
+                    .unwrap_or(0.0);
+                let max_dist = kw
+                    .get("max_dist")
+                    .or_else(|| kw.get("dist"))
+                    .map(|v| v.as_num(&ctx))
+                    .transpose()?
+                    .unwrap_or(0.0);
+                let ray_dir = kw.get("dir").map(|v| v.as_vec3(&ctx)).transpose()?;
+                let out_pts = crate::core::shaping::surfaces::project_curve_to_mesh(
+                    &target, &pts, offset, max_dist, ray_dir,
+                );
+                return Ok(Val::List(
+                    out_pts
+                        .into_iter()
+                        .map(|p| Val::List(vec![Val::Num(p.x), Val::Num(p.y), Val::Num(p.z)]))
+                        .collect(),
+                ));
+            }
+            "surface_point" => {
+                let target_v = kw
+                    .get("target")
+                    .or_else(|| kw.get("other"))
+                    .or_else(|| pos.first())
+                    .cloned()
+                    .ok_or(format!("{ctx}: surface_point requires target=<mesh>"))?;
+                let target = self.mesh_or_union(target_v, &ctx)?;
+                let p = kw
+                    .get("at")
+                    .or_else(|| kw.get("point"))
+                    .or_else(|| pos.get(1))
+                    .ok_or(format!("{ctx}: surface_point requires at=(x,y,z)"))?
+                    .as_vec3(&ctx)?;
+                let offset = kw
+                    .get("offset")
+                    .or_else(|| pos.get(2))
+                    .map(|v| v.as_num(&ctx))
+                    .transpose()?
+                    .unwrap_or(0.0);
+                let max_dist = kw
+                    .get("max_dist")
+                    .or_else(|| kw.get("dist"))
+                    .map(|v| v.as_num(&ctx))
+                    .transpose()?
+                    .unwrap_or(0.0);
+                let ray_dir = kw.get("dir").map(|v| v.as_vec3(&ctx)).transpose()?;
+                let bvh = crate::core::queries::bvh::MeshBvh::build(&target);
+                let diag = target.aabb().size().len();
+                let q = crate::core::shaping::surfaces::project_point_to_mesh(
+                    &bvh, diag, p, offset, max_dist, ray_dir,
+                )
+                .map(|(pt, _)| pt)
+                .unwrap_or(p);
+                return Ok(Val::List(vec![Val::Num(q.x), Val::Num(q.y), Val::Num(q.z)]));
+            }
+            "surface_frame" => {
+                let target_v = kw
+                    .get("target")
+                    .or_else(|| kw.get("other"))
+                    .or_else(|| pos.first())
+                    .cloned()
+                    .ok_or(format!("{ctx}: surface_frame requires target=<mesh>"))?;
+                let target = self.mesh_or_union(target_v, &ctx)?;
+                let p = kw
+                    .get("at")
+                    .or_else(|| kw.get("point"))
+                    .or_else(|| pos.get(1))
+                    .ok_or(format!("{ctx}: surface_frame requires at=(x,y,z)"))?
+                    .as_vec3(&ctx)?;
+                let offset = kw
+                    .get("offset")
+                    .or_else(|| pos.get(2))
+                    .map(|v| v.as_num(&ctx))
+                    .transpose()?
+                    .unwrap_or(0.0);
+                let max_dist = kw
+                    .get("max_dist")
+                    .or_else(|| kw.get("dist"))
+                    .map(|v| v.as_num(&ctx))
+                    .transpose()?
+                    .unwrap_or(0.0);
+                let ray_dir = kw.get("dir").map(|v| v.as_vec3(&ctx)).transpose()?;
+                let bvh = crate::core::queries::bvh::MeshBvh::build(&target);
+                let diag = target.aabb().size().len();
+                let (pt, n) = crate::core::shaping::surfaces::project_point_to_mesh(
+                    &bvh, diag, p, offset, max_dist, ray_dir,
+                )
+                .unwrap_or((p, Vec3::new(0.0, -1.0, 0.0)));
+                let nn = if n.len_sq() > 1e-12 {
+                    n.normalized()
+                } else {
+                    Vec3::new(0.0, -1.0, 0.0)
+                };
+                let rx = (-nn.z.atan2(nn.x.hypot(nn.y))).to_degrees();
+                let rz = (nn.x.atan2(-nn.y)).to_degrees();
+                return Ok(Val::List(vec![
+                    Val::List(vec![Val::Num(pt.x), Val::Num(pt.y), Val::Num(pt.z)]),
+                    Val::List(vec![Val::Num(nn.x), Val::Num(nn.y), Val::Num(nn.z)]),
+                    Val::List(vec![Val::Num(rx), Val::Num(0.0), Val::Num(rz)]),
+                ]));
+            }
+            "head_landmark" => {
+                let lm_name = kw
+                    .get("name")
+                    .or_else(|| pos.first())
+                    .ok_or(format!("{ctx}: head_landmark requires name"))?
+                    .as_str(&ctx)?;
+                let params = parse_head_form_params(&kw, None, &ctx)?;
+                let q = crate::core::primitives::head_landmark(&params, lm_name)
+                    .map_err(|e| format!("{ctx}: {e}"))?;
+                return Ok(Val::List(vec![Val::Num(q.x), Val::Num(q.y), Val::Num(q.z)]));
+            }
             "nurbs" | "bspline" => {
                 let ctrl = kw
                     .get("points")
@@ -588,7 +817,8 @@ impl<'a> Parser<'a> {
             | "pattern_linear" | "pattern_radial" | "array" | "radial" | "mat" | "material"
             | "color" | "decimate" | "lod" | "smooth" | "flat" | "solidify" | "deform"
             | "unwrap" | "uv" | "vcolor" | "bake_color" | "remesh" | "bisect" | "pivot"
-            | "repair" | "bridge" => {
+            | "repair" | "bridge" | "wrap_shell" | "ffd" | "ellipsoid_recess"
+            | "halfspace_profile" | "dyntopo" | "shrinkwrap" => {
                 if pos.is_empty() {
                     return Err(format!("{ctx}: requires target mesh as first argument (or use `mesh | {name}(...)`)"));
                 }
@@ -678,227 +908,6 @@ impl<'a> Parser<'a> {
                 };
                 crate::core::primitives::make_sphere(r, segs, rings, op_id)
             }
-            "head_base_mesh" | "head" => {
-                let mut p = crate::core::primitives::HeadBaseMeshParams::default();
-                p.scale = get_num_any(0, &["scale", "s"], Some(1.0))?;
-                if let Some(v) = kw.get("male") {
-                    p.male = v.as_num(&ctx)?;
-                }
-                if let Some(v) = kw.get("jaw_width") {
-                    p.jaw_width = v.as_num(&ctx)?;
-                }
-                if let Some(v) = kw.get("chin_proj") {
-                    p.chin_proj = v.as_num(&ctx)?;
-                }
-                if let Some(v) = kw.get("cheek_width") {
-                    p.cheek_width = v.as_num(&ctx)?;
-                }
-                if let Some(v) = kw.get("brow_prominence") {
-                    p.brow_prominence = v.as_num(&ctx)?;
-                }
-                if let Some(v) = kw.get("nose_length") {
-                    p.nose_length = v.as_num(&ctx)?;
-                }
-                if let Some(v) = kw.get("nose_width") {
-                    p.nose_width = v.as_num(&ctx)?;
-                }
-                if let Some(v) = kw.get("nose_proj") {
-                    p.nose_proj = v.as_num(&ctx)?;
-                }
-                if let Some(v) = kw.get("eye_spacing") {
-                    p.eye_spacing = v.as_num(&ctx)?;
-                }
-                if let Some(v) = kw.get("eye_depth") {
-                    p.eye_depth = v.as_num(&ctx)?;
-                }
-                if let Some(v) = kw.get("lip_fullness") {
-                    p.lip_fullness = v.as_num(&ctx)?;
-                }
-                if let Some(v) = kw.get("mouth_width") {
-                    p.mouth_width = v.as_num(&ctx)?;
-                }
-                if let Some(v) = kw.get("neck_width") {
-                    p.neck_width = v.as_num(&ctx)?;
-                }
-                if let Some(v) = kw.get("ear_size") {
-                    p.ear_size = v.as_num(&ctx)?;
-                }
-                if let Some(v) = kw.get("smile") {
-                    p.smile = v.as_num(&ctx)?;
-                }
-                if let Some(v) = kw.get("eyes_closed") {
-                    p.eyes_closed = v.as_num(&ctx)?;
-                }
-                if let Some(v) = kw.get("chin_square") {
-                    p.chin_square = v.as_num(&ctx)?;
-                }
-                if let Some(v) = kw.get("cheek_hollow") {
-                    p.cheek_hollow = v.as_num(&ctx)?;
-                }
-                if let Some(v) = kw.get("subsurf") {
-                    p.subsurf_levels = whole_count(v.as_num(&ctx)?, &ctx)?.min(2);
-                }
-                crate::core::primitives::make_head_base_mesh(&p, op_id)?
-            }
-            "head_hair" => {
-                let target = pos
-                    .first()
-                    .or_else(|| kw.get("head"))
-                    .ok_or_else(|| format!("{ctx}: head_hair requires head mesh argument"))?
-                    .as_mesh(&ctx)?;
-                let style = kw
-                    .get("style")
-                    .map(|v| v.as_str(&ctx))
-                    .transpose()?
-                    .map(|s| s.trim().to_ascii_lowercase());
-                if matches!(style.as_deref(), Some("short" | "cc0")) {
-                    let subsurf = kw
-                        .get("subsurf")
-                        .map(|v| v.as_num(&ctx))
-                        .transpose()?
-                        .map(|n| whole_count(n, &ctx).map(|c| c.min(2)))
-                        .transpose()?
-                        .unwrap_or(1);
-                    crate::core::primitives::make_head_hair_cc0_short(&target, subsurf, op_id)?
-                } else {
-                    let part = kw
-                        .get("part")
-                        .or_else(|| pos.get(1))
-                        .map(|v| v.as_num(&ctx))
-                        .transpose()?
-                        .unwrap_or(0.35);
-                    crate::core::primitives::make_head_hair_strands(&target, part, op_id)?
-                }
-            }
-            "head_brows" => {
-                let target = pos
-                    .first()
-                    .or_else(|| kw.get("head"))
-                    .ok_or_else(|| format!("{ctx}: head_brows requires head mesh argument"))?
-                    .as_mesh(&ctx)?;
-                crate::core::primitives::make_head_brows(&target, op_id)?
-            }
-            "head_eyes" => {
-                let target = pos
-                    .first()
-                    .or_else(|| kw.get("head"))
-                    .ok_or_else(|| format!("{ctx}: head_eyes requires head mesh argument"))?
-                    .as_mesh(&ctx)?;
-                crate::core::primitives::make_head_eyes(&target, op_id)?
-            }
-            "head_hair_groom" => {
-                let target = pos
-                    .first()
-                    .or_else(|| kw.get("head"))
-                    .ok_or_else(|| format!("{ctx}: head_hair_groom requires head mesh argument"))?
-                    .as_mesh(&ctx)?;
-                let mut gp = crate::core::primitives::HeadHairGroomParams::default();
-                if let Some(v) = kw.get("style") {
-                    gp.style = crate::core::primitives::HairGroomStyle::parse(&v.as_str(&ctx)?)?;
-                }
-                if let Some(v) = kw.get("part") {
-                    gp.part_x = v.as_num(&ctx)?;
-                }
-                if let Some(v) = kw.get("volume") {
-                    gp.volume = v.as_num(&ctx)?;
-                }
-                if let Some(v) = kw.get("wave_amp") {
-                    gp.wave_amp = v.as_num(&ctx)?;
-                }
-                if let Some(v) = kw.get("wave_freq") {
-                    gp.wave_freq = v.as_num(&ctx)?;
-                }
-                if let Some(v) = kw.get("clumps") {
-                    gp.clump_count = whole_count(v.as_num(&ctx)?, &ctx)?;
-                }
-                if let Some(v) = kw.get("strands") {
-                    gp.strands_per_clump = whole_count(v.as_num(&ctx)?, &ctx)?;
-                }
-                if let Some(v) = kw.get("groove") {
-                    gp.groove_depth = v.as_num(&ctx)?;
-                }
-                if let Some(v) = kw.get("hero_lock") {
-                    gp.hero_lock = crate::core::primitives::HeroLockStyle::parse(&v.as_str(&ctx)?)?;
-                }
-                crate::core::primitives::make_head_hair_groom(&target, &gp, op_id)?
-            }
-            "head_sculpt" => {
-                let target = pos
-                    .first()
-                    .or_else(|| kw.get("head"))
-                    .ok_or_else(|| format!("{ctx}: head_sculpt requires head mesh argument"))?
-                    .as_mesh(&ctx)?;
-                let op_s = kw
-                    .get("op")
-                    .or_else(|| pos.get(1))
-                    .map(|v| v.as_str(&ctx))
-                    .transpose()?
-                    .unwrap_or_else(|| "inflate".into());
-                let zone_s = kw
-                    .get("zone")
-                    .or_else(|| pos.get(2))
-                    .map(|v| v.as_str(&ctx))
-                    .transpose()?
-                    .unwrap_or_else(|| "brow_ridge".into());
-                let amount = kw
-                    .get("amount")
-                    .or_else(|| pos.get(3))
-                    .map(|v| v.as_num(&ctx))
-                    .transpose()?
-                    .unwrap_or(0.004);
-                let sharpness = kw
-                    .get("sharpness")
-                    .map(|v| v.as_num(&ctx))
-                    .transpose()?
-                    .unwrap_or(1.0);
-                let layer = crate::core::primitives::HeadSculptLayer {
-                    op: crate::core::primitives::HeadSculptOp::parse(&op_s)?,
-                    zone: crate::core::primitives::HeadZone::parse(&zone_s)?,
-                    amount,
-                    sharpness,
-                };
-                crate::core::primitives::apply_head_sculpt_layer(&target, &layer, op_id)?
-            }
-            "head_bust_trim" => {
-                let target = pos
-                    .first()
-                    .or_else(|| kw.get("head"))
-                    .ok_or_else(|| format!("{ctx}: head_bust_trim requires head mesh argument"))?
-                    .as_mesh(&ctx)?;
-                let cut_frac = kw
-                    .get("cut")
-                    .or_else(|| pos.get(1))
-                    .map(|v| v.as_num(&ctx))
-                    .transpose()?
-                    .unwrap_or(0.145);
-                crate::core::primitives::trim_head_bust_base(&target, cut_frac, op_id)?
-            }
-            "human_base_mesh" | "human" => {
-                let mut p = crate::core::primitives::HumanBaseMeshParams::default();
-                p.height = get_num_any(0, &["height", "h"], Some(1.70))?;
-                if let Some(v) = kw.get("shoulder_width") {
-                    p.shoulder_width = v.as_num(&ctx)?;
-                }
-                if let Some(v) = kw.get("waist_width") {
-                    p.waist_width = v.as_num(&ctx)?;
-                }
-                if let Some(v) = kw.get("hip_width") {
-                    p.hip_width = v.as_num(&ctx)?;
-                }
-                if let Some(v) = kw.get("chest_depth") {
-                    p.chest_depth = v.as_num(&ctx)?;
-                }
-                if let Some(v) = kw.get("limb_thickness") {
-                    p.limb_thickness = v.as_num(&ctx)?;
-                }
-                if let Some(v) = kw.get("head_scale") {
-                    p.head_scale = v.as_num(&ctx)?;
-                }
-                if let Some(v) = kw.get("subsurf") {
-                    p.subsurf_levels = whole_count(v.as_num(&ctx)?, &ctx)?.min(2);
-                }
-                crate::core::primitives::make_human_base_mesh(&p, op_id)?
-            }
             "hair_lock" => {
                 let pts = kw
                     .get("points")
@@ -924,6 +933,15 @@ impl<'a> Parser<'a> {
                 if let Some(v) = kw.get("taper") {
                     p.taper = v.as_num(&ctx)?;
                 }
+                if let Some(v) = kw.get("root_taper") {
+                    p.root_taper = v.as_num(&ctx)?;
+                }
+                if let Some(v) = kw.get("peak_t") {
+                    p.peak_t = v.as_num(&ctx)?;
+                }
+                if let Some(v) = kw.get("ridge") {
+                    p.ridge = v.as_num(&ctx)?;
+                }
                 if let Some(v) = kw.get("segs").or_else(|| kw.get("segments")) {
                     p.segs = whole_count(v.as_num(&ctx)?, &ctx)?.clamp(4, 64);
                 }
@@ -942,52 +960,282 @@ impl<'a> Parser<'a> {
                 crate::core::primitives::make_hair_lock(&p, op_id)
                     .map_err(|e| format!("{ctx}: {e}"))?
             }
-            "garment_fit" => {
-                let body_val = kw
-                    .get("body")
-                    .or_else(|| kw.get("target"))
-                    .or_else(|| kw.get("mesh"))
+            "poly_mesh" | "facets" => {
+                let verts = kw
+                    .get("verts")
+                    .or_else(|| kw.get("vertices"))
                     .or_else(|| pos.first())
-                    .ok_or(format!("{ctx}: garment_fit requires body mesh"))?;
-                let body = body_val.as_mesh(&ctx)?;
-                let region_str = kw
-                    .get("region")
-                    .or_else(|| kw.get("kind"))
+                    .ok_or(format!("{ctx}: poly_mesh requires verts=[(x,y,z), ...]"))?
+                    .as_vec3_list(&ctx)?;
+                let faces_val = kw
+                    .get("faces")
                     .or_else(|| pos.get(1))
-                    .map(|v| v.as_str(&ctx))
-                    .transpose()?
-                    .unwrap_or("shirt");
-                let mut p = crate::core::primitives::GarmentFitParams {
-                    region: crate::core::primitives::GarmentRegion::parse(region_str)
-                        .map_err(|e| format!("{ctx}: {e}"))?,
-                    ..crate::core::primitives::GarmentFitParams::default()
+                    .ok_or(format!("{ctx}: poly_mesh requires faces=[[i,j,k,...], ...]"))?;
+                let faces = match faces_val {
+                    Val::List(items) => {
+                        let mut out = Vec::with_capacity(items.len());
+                        for it in items {
+                            out.push(it.as_usize_list(&ctx)?);
+                        }
+                        out
+                    }
+                    _ => return Err(format!("{ctx}: faces must be a list of index lists")),
                 };
-                if let Some(v) = kw.get("ease").or_else(|| pos.get(2)) {
-                    p.ease = v.as_num(&ctx)?;
+                let creases_val = kw.get("creases").or_else(|| pos.get(2));
+                let mut creases = Vec::new();
+                if let Some(cv) = creases_val {
+                    match cv {
+                        Val::List(items) => {
+                            for it in items {
+                                match it {
+                                    Val::List(entry) if entry.len() == 2 || entry.len() == 3 => {
+                                        let a_n = entry[0].as_num(&ctx)?;
+                                        let b_n = entry[1].as_num(&ctx)?;
+                                        if !a_n.is_finite()
+                                            || !b_n.is_finite()
+                                            || a_n < 0.0
+                                            || b_n < 0.0
+                                            || a_n.fract().abs() > 1e-9
+                                            || b_n.fract().abs() > 1e-9
+                                        {
+                                            return Err(format!(
+                                                "{ctx}: crease indices must be non-negative whole numbers"
+                                            ));
+                                        }
+                                        let w = if entry.len() == 3 {
+                                            entry[2].as_num(&ctx)? as f32
+                                        } else {
+                                            1.0
+                                        };
+                                        creases.push((a_n.round() as usize, b_n.round() as usize, w));
+                                    }
+                                    _ => {
+                                        return Err(format!(
+                                            "{ctx}: each crease must be (a, b) or (a, b, weight)"
+                                        ))
+                                    }
+                                }
+                            }
+                        }
+                        _ => {
+                            return Err(format!(
+                                "{ctx}: creases must be a list of (a, b, weight) tuples"
+                            ))
+                        }
+                    }
+                }
+                let auto_orient = kw
+                    .get("auto_orient")
+                    .or_else(|| kw.get("orient"))
+                    .map(|v| v.as_bool(&ctx))
+                    .transpose()?
+                    .unwrap_or(true);
+                crate::core::primitives::make_poly_mesh(&verts, &faces, &creases, auto_orient, op_id)
+                    .map_err(|e| format!("{ctx}: {e}"))?
+            }
+            "skin_graph" | "skin" => {
+                use crate::core::primitives::{SkinEdge, SkinGraphOptions, SkinNode};
+                let nodes_val = kw
+                    .get("nodes")
+                    .or_else(|| pos.first())
+                    .ok_or(format!(
+                        "{ctx}: skin_graph requires nodes=[(x,y,z,r), ...]"
+                    ))?;
+                let nodes = match nodes_val {
+                    Val::List(items) => {
+                        let mut out = Vec::with_capacity(items.len());
+                        for it in items {
+                            match it {
+                                Val::List(entry) if entry.len() == 4 || entry.len() == 6 => {
+                                    let x = entry[0].as_num(&ctx)?;
+                                    let y = entry[1].as_num(&ctx)?;
+                                    let z = entry[2].as_num(&ctx)?;
+                                    let radii = if entry.len() == 4 {
+                                        let r = entry[3].as_num(&ctx)?;
+                                        Vec3::new(r, r, r)
+                                    } else {
+                                        Vec3::new(
+                                            entry[3].as_num(&ctx)?,
+                                            entry[4].as_num(&ctx)?,
+                                            entry[5].as_num(&ctx)?,
+                                        )
+                                    };
+                                    out.push(SkinNode {
+                                        pos: Vec3::new(x, y, z),
+                                        radii,
+                                    });
+                                }
+                                _ => {
+                                    return Err(format!(
+                                        "{ctx}: each skin_graph node must be (x, y, z, r) or (x, y, z, rx, ry, rz)"
+                                    ))
+                                }
+                            }
+                        }
+                        out
+                    }
+                    _ => return Err(format!("{ctx}: nodes must be a list of tuples")),
+                };
+                let mut edges = Vec::new();
+                if let Some(ev) = kw.get("edges").or_else(|| pos.get(1)) {
+                    match ev {
+                        Val::List(items) => {
+                            for it in items {
+                                match it {
+                                    Val::List(entry) if entry.len() == 2 || entry.len() == 3 => {
+                                        let a = whole_count(entry[0].as_num(&ctx)?, &ctx)?;
+                                        let b = whole_count(entry[1].as_num(&ctx)?, &ctx)?;
+                                        let smooth = if entry.len() == 3 {
+                                            Some(entry[2].as_num(&ctx)?)
+                                        } else {
+                                            None
+                                        };
+                                        edges.push(SkinEdge { a, b, smooth });
+                                    }
+                                    _ => {
+                                        return Err(format!(
+                                            "{ctx}: each skin_graph edge must be (a, b) or (a, b, smooth)"
+                                        ))
+                                    }
+                                }
+                            }
+                        }
+                        _ => return Err(format!("{ctx}: edges must be a list of index tuples")),
+                    }
+                }
+                let mut opts = SkinGraphOptions::default();
+                if let Some(v) = kw
+                    .get("smooth")
+                    .or_else(|| kw.get("blend"))
+                    .or_else(|| pos.get(2))
+                {
+                    opts.smooth = v.as_num(&ctx)?;
+                }
+                if let Some(v) = kw.get("voxel_size").or_else(|| kw.get("voxel")) {
+                    opts.voxel_size = v.as_num(&ctx)?;
+                }
+                if let Some(v) = kw.get("smooth_iters").or_else(|| kw.get("iters")) {
+                    opts.smooth_iters = whole_count(v.as_num(&ctx)?, &ctx)?;
+                }
+                if let Some(v) = kw.get("mirror_x").or_else(|| kw.get("mirror")) {
+                    opts.mirror_x = v.as_bool(&ctx)?;
+                }
+                crate::core::primitives::make_skin_graph(&nodes, &edges, opts, op_id)
+                    .map_err(|e| format!("{ctx}: {e}"))?
+            }
+            "pleat_ring" => {
+                use crate::core::primitives::{PleatProfile, PleatRingParams};
+                let mut p = PleatRingParams::default();
+                if let Some(v) = kw.get("r_top").or_else(|| kw.get("top")).or_else(|| pos.first()) {
+                    p.r_top = v.as_num(&ctx)?;
+                }
+                if let Some(v) = kw.get("r_bot").or_else(|| kw.get("bot")).or_else(|| pos.get(1)) {
+                    p.r_bot = v.as_num(&ctx)?;
+                }
+                if let Some(v) = kw.get("height").or_else(|| kw.get("h")).or_else(|| pos.get(2)) {
+                    p.height = v.as_num(&ctx)?;
+                }
+                if let Some(v) = kw.get("count").or_else(|| kw.get("pleats")) {
+                    p.pleat_count = whole_count(v.as_num(&ctx)?, &ctx)?;
+                }
+                if let Some(v) = kw.get("depth").or_else(|| kw.get("amp")) {
+                    p.pleat_depth = v.as_num(&ctx)?;
                 }
                 if let Some(v) = kw.get("thickness").or_else(|| kw.get("t")) {
                     p.thickness = v.as_num(&ctx)?;
                 }
-                if let Some(v) = kw.get("flare") {
-                    p.flare = v.as_num(&ctx)?;
+                if let Some(v) = kw.get("ry_ratio").or_else(|| kw.get("aspect")) {
+                    p.ry_ratio = v.as_num(&ctx)?;
                 }
-                if let Some(v) = kw.get("hem") {
-                    p.hem = v.as_num(&ctx)?;
+                if let Some(v) = kw.get("top_depth_ratio").or_else(|| kw.get("top_depth")) {
+                    p.top_depth_ratio = v.as_num(&ctx)?;
                 }
-                if let Some(v) = kw.get("z_min").or_else(|| kw.get("z_min_frac")) {
-                    p.z_min_frac = Some(v.as_num(&ctx)?);
+                if let Some(v) = kw.get("rows") {
+                    p.rows = whole_count(v.as_num(&ctx)?, &ctx)?;
                 }
-                if let Some(v) = kw.get("z_max").or_else(|| kw.get("z_max_frac")) {
-                    p.z_max_frac = Some(v.as_num(&ctx)?);
+                if let Some(v) = kw.get("segs_per_pleat").or_else(|| kw.get("spp")) {
+                    p.segs_per_pleat = whole_count(v.as_num(&ctx)?, &ctx)?;
                 }
-                if let Some(v) = kw.get("arm_reach").or_else(|| kw.get("sleeve")) {
-                    p.arm_reach = Some(v.as_num(&ctx)?);
+                if let Some(v) = kw.get("flare_pow").or_else(|| kw.get("flare")) {
+                    p.flare_pow = v.as_num(&ctx)?;
                 }
-                if let Some(v) = kw.get("smooth").or_else(|| kw.get("smooth_iters")) {
-                    p.smooth_iters = whole_count(v.as_num(&ctx)?, &ctx)?.min(8);
+                if let Some(v) = kw.get("profile").or_else(|| kw.get("mode")) {
+                    p.profile = PleatProfile::parse(&v.as_str(&ctx)?)?;
                 }
-                crate::core::primitives::make_garment_fit(&body, &p, op_id)
+                crate::core::primitives::make_pleat_ring(&p, op_id)
                     .map_err(|e| format!("{ctx}: {e}"))?
+            }
+            "quadsphere" => {
+                let r = get_num_any(0, &["r", "radius"], Some(1.0))?;
+                let sub = get_num_any(1, &["sub", "subdivs", "subdivisions"], Some(3.0))?
+                    .round()
+                    .clamp(0.0, 5.0) as usize;
+                crate::core::primitives::make_quadsphere(r, sub, op_id)
+                    .map_err(|e| format!("{ctx}: {e}"))?
+            }
+            "head_form" => {
+                let mut params = parse_head_form_params(&kw, pos.first(), &ctx)?;
+                if let Some(v) = kw
+                    .get("sub")
+                    .or_else(|| kw.get("subdivs"))
+                    .or_else(|| kw.get("subdivisions"))
+                {
+                    params.sub = whole_count(v.as_num(&ctx)?, &ctx)?;
+                    warn_if_clamped(self.scene, "head_form", "sub", params.sub, 3, 5);
+                }
+                crate::core::primitives::make_head_form(&params, op_id)
+                    .map_err(|e| format!("{ctx}: {e}"))?
+            }
+            "conformal_patch" => {
+                use crate::core::shaping::surfaces::make_conformal_spherical_patch;
+                let r = get_num_any(0, &["r", "radius"], Some(1.0))?;
+                let yaw_deg = get_num_any(1, &["yaw_deg", "yaw"], Some(30.0))?;
+                let pitch_deg = get_num_any(2, &["pitch_deg", "pitch"], Some(20.0))?;
+                let segs_u = kw
+                    .get("segs_u")
+                    .or_else(|| kw.get("su"))
+                    .map(|v| whole_count(v.as_num(&ctx)?, &ctx))
+                    .transpose()?
+                    .unwrap_or(16);
+                let segs_v = kw
+                    .get("segs_v")
+                    .or_else(|| kw.get("sv"))
+                    .map(|v| whole_count(v.as_num(&ctx)?, &ctx))
+                    .transpose()?
+                    .unwrap_or(12);
+                let radial_scale = kw
+                    .get("radial_scale")
+                    .or_else(|| kw.get("scale_r"))
+                    .map(|v| v.as_num(&ctx))
+                    .transpose()?
+                    .unwrap_or(1.01);
+                let thickness = kw
+                    .get("thickness")
+                    .or_else(|| kw.get("t"))
+                    .map(|v| v.as_num(&ctx))
+                    .transpose()?
+                    .unwrap_or(0.0);
+                let mut m = make_conformal_spherical_patch(
+                    r,
+                    yaw_deg.to_radians(),
+                    pitch_deg.to_radians(),
+                    segs_u,
+                    segs_v,
+                    radial_scale,
+                    op_id,
+                );
+                for f in &mut m.faces {
+                    for uv in &mut f.uvs {
+                        uv[1] = 1.0 - uv[1];
+                    }
+                }
+                if thickness > 1e-6 {
+                    m = crate::core::deform::solidify_mesh_ex(
+                        &m, thickness, 1.0, false, true, false, op_id,
+                    )
+                    .map_err(|e| format!("{ctx}: {e}"))?;
+                }
+                m
             }
             "torus" => {
                 let maj = get_num_any(0, &["R", "major"], None)?;
@@ -1055,6 +1303,28 @@ impl<'a> Parser<'a> {
                     .ok_or(format!("{ctx}: missing points"))?
                     .as_vec3_list(&ctx)?;
                 let r = get_num_any(1, &["r", "radius"], Some(0.08))?;
+                let r_start = kw
+                    .get("r_start")
+                    .or_else(|| kw.get("r0"))
+                    .map(|v| v.as_num(&ctx))
+                    .transpose()?
+                    .unwrap_or(r);
+                let r_end = kw
+                    .get("r_end")
+                    .or_else(|| kw.get("r1"))
+                    .map(|v| v.as_num(&ctx))
+                    .transpose()?
+                    .unwrap_or(r);
+                let mid_scale = kw
+                    .get("mid_scale")
+                    .map(|v| v.as_num(&ctx))
+                    .transpose()?
+                    .unwrap_or(1.0);
+                let aspect = kw
+                    .get("aspect")
+                    .map(|v| v.as_num(&ctx))
+                    .transpose()?
+                    .unwrap_or(1.0);
                 let segs = whole_count(get_num_any(2, &["segs", "segments"], Some(12.0))?, &ctx)?;
                 warn_if_clamped(self.scene, "tube", "segs", segs, 6, 64);
                 let closed = kw
@@ -1062,8 +1332,10 @@ impl<'a> Parser<'a> {
                     .map(|v| v.as_bool(&ctx))
                     .transpose()?
                     .unwrap_or(false);
-                crate::core::primitives::make_tube(&pts, r, segs, closed, op_id)
-                    .map_err(|e| format!("{ctx}: {e}"))?
+                crate::core::primitives::make_tube_ex(
+                    &pts, r, r_start, r_end, mid_scale, aspect, segs, closed, op_id,
+                )
+                .map_err(|e| format!("{ctx}: {e}"))?
             }
             "extrude2d" => {
                 let pts = kw
@@ -1516,4 +1788,49 @@ impl<'a> Parser<'a> {
         }
         Ok(Val::Mesh(mesh))
     }
+}
+
+fn parse_head_form_params(
+    kw: &HashMap<String, Val>,
+    pos_height: Option<&Val>,
+    ctx: &str,
+) -> Result<crate::core::primitives::HeadFormParams, String> {
+    let mut params = crate::core::primitives::HeadFormParams::default();
+    let num = |k: &str, d: f64| -> Result<f64, String> {
+        kw.get(k)
+            .map(|v| v.as_num(ctx))
+            .transpose()
+            .map(|o| o.unwrap_or(d))
+    };
+    params.height = match kw.get("height").or(pos_height) {
+        Some(v) => v.as_num(ctx)?,
+        None => params.height,
+    };
+    params.width_ratio = num("width_ratio", params.width_ratio)?;
+    params.depth_ratio = num("depth_ratio", params.depth_ratio)?;
+    params.cranium_ratio = num("cranium_ratio", params.cranium_ratio)?;
+    params.jaw_width = num("jaw_width", params.jaw_width)?;
+    params.chin_width = num("chin_width", params.chin_width)?;
+    params.chin_height = num("chin_height", params.chin_height)?;
+    params.jaw_angle_z = num("jaw_angle_z", params.jaw_angle_z)?;
+    params.cheek_fullness = num("cheek_fullness", params.cheek_fullness)?;
+    params.face_flatness = num("face_flatness", params.face_flatness)?;
+    params.brow_prominence = num("brow_prominence", params.brow_prominence)?;
+    params.eye_line = num("eye_line", params.eye_line)?;
+    params.eye_spacing = num("eye_spacing", params.eye_spacing)?;
+    params.socket_depth = num("socket_depth", params.socket_depth)?;
+    params.socket_width = num("socket_width", params.socket_width)?;
+    params.socket_height = num("socket_height", params.socket_height)?;
+    params.nose_length = num("nose_length", params.nose_length)?;
+    params.nose_projection = num("nose_projection", params.nose_projection)?;
+    params.nose_width = num("nose_width", params.nose_width)?;
+    params.mouth_line = num("mouth_line", params.mouth_line)?;
+    params.mouth_width = num("mouth_width", params.mouth_width)?;
+    params.lip_fullness = num("lip_fullness", params.lip_fullness)?;
+    params.mouth_curve = num("mouth_curve", params.mouth_curve)?;
+    params.ear_line = num("ear_line", params.ear_line)?;
+    if let Some(v) = kw.get("sculpt_features") {
+        params.sculpt_features = v.as_bool(ctx)?;
+    }
+    Ok(params)
 }

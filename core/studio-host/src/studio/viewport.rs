@@ -160,6 +160,24 @@ fn glb_cache() -> &'static Mutex<HashMap<String, CachedGlbScene>> {
     CACHE.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
+fn linear_to_srgb_channel(c: f32) -> f32 {
+    let x = c.clamp(0.0, 1.0);
+    if x <= 0.0031308 {
+        x * 12.92
+    } else {
+        1.055 * x.powf(1.0 / 2.4) - 0.055
+    }
+}
+
+fn linear_rgba_to_srgb(c: [f32; 4]) -> [f32; 4] {
+    [
+        linear_to_srgb_channel(c[0]),
+        linear_to_srgb_channel(c[1]),
+        linear_to_srgb_channel(c[2]),
+        c[3].clamp(0.0, 1.0),
+    ]
+}
+
 fn hash_u64<T: Hash>(value: &T) -> u64 {
     let mut h = std::collections::hash_map::DefaultHasher::new();
     value.hash(&mut h);
@@ -614,6 +632,7 @@ enum ViewportRenderMode {
     NprV3,
     Pbr,
     Clay,
+    Stylized,
 }
 
 fn parse_profile(raw: Option<&str>) -> (RenderProfile, ViewportRenderMode) {
@@ -623,6 +642,9 @@ fn parse_profile(raw: Option<&str>) -> (RenderProfile, ViewportRenderMode) {
         }
         Some("clay") | Some("matcap") | Some("sculpt") => {
             (RenderProfile::NprV3, ViewportRenderMode::Clay)
+        }
+        Some("stylized") | Some("anime") | Some("soft") => {
+            (RenderProfile::NprV3, ViewportRenderMode::Stylized)
         }
         Some("npr_v3") | Some("nprv3") => (RenderProfile::NprV3, ViewportRenderMode::NprV3),
         Some("legacy") => (RenderProfile::Legacy, ViewportRenderMode::Legacy),
@@ -657,6 +679,24 @@ fn build_viewport_npr_v3_settings(mode: ViewportRenderMode) -> Option<NprV3Setti
             sss_strength: 0.0,
             agx_tonemap: false,
             pcss_softness: 0.45,
+            ..NprV3Settings::default()
+        }),
+        ViewportRenderMode::Stylized => Some(NprV3Settings {
+            outline_width_px: 0.45,
+            outline_width_scale: Some(1.0),
+            outline_darken: 0.36,
+            outline_ink_hex: None,
+            crease_deg: 72.0,
+            albedo_edge_thresh: 0.96,
+            rim_strength: Some(0.0),
+            shade_steps: 0,
+            ssao_strength: 0.24,
+            ibl_sky_tint: [1.0, 0.94, 0.86],
+            ibl_intensity: 0.12,
+            sss_strength: 0.30,
+            sss_radius: 0.75,
+            agx_tonemap: false,
+            pcss_softness: 0.65,
             ..NprV3Settings::default()
         }),
         _ => None,
@@ -724,7 +764,11 @@ pub fn render_viewport_frame(req: &ViewportRenderRequest) -> Result<ViewportRend
     } else {
         [0.24, 0.24, 0.25, 1.0]
     });
-    let light_dir = Vec3::new(0.42, 0.72, 0.56).normalize();
+    let light_dir = if mode == ViewportRenderMode::Stylized {
+        Vec3::new(-0.38, 0.58, 0.72).normalize()
+    } else {
+        Vec3::new(0.42, 0.72, 0.56).normalize()
+    };
 
     if let Some(ref model_path) = req.model_path {
         let p = Path::new(model_path);
@@ -804,8 +848,8 @@ pub fn render_viewport_frame(req: &ViewportRenderRequest) -> Result<ViewportRend
                             0.0,
                         )
                     } else if mode == ViewportRenderMode::Clay {
-                        let clay = [0.76, 0.69, 0.63, 1.0];
-                        let clay_shadow = [0.24, 0.21, 0.19, 1.0];
+                        let clay = [0.48, 0.49, 0.51, 1.0];
+                        let clay_shadow = [0.14, 0.15, 0.17, 1.0];
                         (
                             clay,
                             clay_shadow,
@@ -813,17 +857,25 @@ pub fn render_viewport_frame(req: &ViewportRenderRequest) -> Result<ViewportRend
                             0.0,
                             None,
                             DrawKind::ToonNoOutline,
-                            0.85,
-                            0.0,
+                            0.38,
+                            0.08,
                         )
-                    } else if mode == ViewportRenderMode::Pbr {
+                    } else if mode == ViewportRenderMode::Pbr
+                        || mode == ViewportRenderMode::Stylized
+                    {
                         let soft_shadow = [
                             prim.base_color[0] * 0.34,
                             prim.base_color[1] * 0.29,
                             prim.base_color[2] * 0.27,
                             1.0,
                         ];
-                        let k = if prim.texture_key.is_some() {
+                        let k = if mode == ViewportRenderMode::Stylized {
+                            if prim.texture_key.is_some() {
+                                DrawKind::MToon
+                            } else {
+                                DrawKind::Toon
+                            }
+                        } else if prim.texture_key.is_some() {
                             DrawKind::MToonNoOutline
                         } else {
                             DrawKind::ToonNoOutline
@@ -839,11 +891,12 @@ pub fn render_viewport_frame(req: &ViewportRenderRequest) -> Result<ViewportRend
                             prim.metallic,
                         )
                     } else {
-                        let shadow = derive_cel_shadow(prim.base_color);
+                        let srgb_base = linear_rgba_to_srgb(prim.base_color);
+                        let shadow = derive_cel_shadow(srgb_base);
                         let lifted_shadow = [
-                            (prim.base_color[0] * 0.62 + shadow[0] * 0.38).min(1.0),
-                            (prim.base_color[1] * 0.62 + shadow[1] * 0.38).min(1.0),
-                            (prim.base_color[2] * 0.62 + shadow[2] * 0.38).min(1.0),
+                            (srgb_base[0] * 0.62 + shadow[0] * 0.38).min(1.0),
+                            (srgb_base[1] * 0.62 + shadow[1] * 0.38).min(1.0),
+                            (srgb_base[2] * 0.62 + shadow[2] * 0.38).min(1.0),
                             1.0,
                         ];
                         let k = if prim.texture_key.is_some() {
@@ -857,7 +910,7 @@ pub fn render_viewport_frame(req: &ViewportRenderRequest) -> Result<ViewportRend
                             (radius * 0.0032).clamp(0.001, 0.008)
                         };
                         (
-                            prim.base_color,
+                            srgb_base,
                             lifted_shadow,
                             ow,
                             0.28,
@@ -867,6 +920,15 @@ pub fn render_viewport_frame(req: &ViewportRenderRequest) -> Result<ViewportRend
                             prim.metallic,
                         )
                     };
+                let pbr_mode_flag = if req.silhouette_mode {
+                    1.0
+                } else if mode == ViewportRenderMode::Stylized {
+                    3.0
+                } else if mode == ViewportRenderMode::Clay {
+                    2.0
+                } else {
+                    1.0
+                };
                 draw_items.push(DrawItem {
                     mesh_key: prim.mesh_key,
                     model: prim.model,
@@ -886,7 +948,7 @@ pub fn render_viewport_frame(req: &ViewportRenderRequest) -> Result<ViewportRend
                         rough,
                         metal,
                         if prim.alpha_blend { 1.0 } else { 0.0 },
-                        1.0,
+                        pbr_mode_flag,
                     ],
                     emissive_factor: if req.silhouette_mode {
                         [0.0, 0.0, 0.0]
@@ -1199,6 +1261,15 @@ mod tests {
         assert_eq!(cfg_clay.shade_steps, 0);
         assert_eq!(cfg_clay.sss_strength, 0.0);
         assert!(cfg_clay.ssao_strength > 0.15 && cfg_clay.ssao_strength <= 0.35);
+
+        let (p_sty, m_sty) = parse_profile(Some("stylized"));
+        assert_eq!(p_sty, RenderProfile::NprV3);
+        assert_eq!(m_sty, ViewportRenderMode::Stylized);
+        let cfg_sty = build_viewport_npr_v3_settings(m_sty).expect("stylized settings");
+        assert!(cfg_sty.outline_width_px > 0.0 && cfg_sty.outline_width_px <= 1.0);
+        assert_eq!(cfg_sty.shade_steps, 0);
+        assert!(cfg_sty.outline_ink_hex.is_none());
+        assert!(cfg_sty.ssao_strength > 0.15 && cfg_sty.ssao_strength <= 0.30);
 
         let (p_def, m_def) = parse_profile(None);
         assert_eq!(p_def, RenderProfile::NprV2);

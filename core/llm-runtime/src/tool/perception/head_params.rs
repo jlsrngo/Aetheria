@@ -20,45 +20,30 @@ pub fn derive_head_spec_from_measure_doc(doc: &MeasureDoc, overrides: Option<&Va
     let jaw_ref = slice_width_near(doc, 0.30).unwrap_or(doc.aspect_ratio * 0.85);
     let cheek_ref = slice_width_near(doc, 0.50).unwrap_or(doc.aspect_ratio);
 
-    let jaw_width = ((jaw_ref / 0.55).clamp(0.70, 1.40) * 1000.0).round() / 1000.0;
-    let cheek_width = ((cheek_ref / 0.65).clamp(0.70, 1.40) * 1000.0).round() / 1000.0;
-    let scale = ((doc.reference_height_m / 0.25).clamp(0.5, 4.0) * 1000.0).round() / 1000.0;
+    let width_ratio = (doc.aspect_ratio.clamp(0.45, 1.30) * 1000.0).round() / 1000.0;
+    let depth_ratio =
+        (doc.depth_ratio.unwrap_or((doc.aspect_ratio * 1.08).clamp(0.55, 1.15)).clamp(0.50, 1.30)
+            * 1000.0)
+            .round()
+            / 1000.0;
+    let jaw_width = (((jaw_ref / doc.aspect_ratio.max(0.1)) * 0.82).clamp(0.40, 1.05) * 1000.0).round() / 1000.0;
+    let cheek_fullness = (((cheek_ref / doc.aspect_ratio.max(0.1)) - 0.72).clamp(0.0, 0.45) * 1000.0).round() / 1000.0;
+    let height = (doc.reference_height_m.clamp(0.05, 2.0) * 1000.0).round() / 1000.0;
 
     let mut spec = json!({
-        "base": {
-            "morphs": {
-                "scale": scale,
-                "male": 0.5,
-                "jaw_width": jaw_width,
-                "cheek_width": cheek_width,
-                "eyes_closed": 0.0,
-                "subsurf": 0
-            }
-        },
-        "include_eyes": true,
-        "include_brows": true
+        "height": height,
+        "width_ratio": width_ratio,
+        "depth_ratio": depth_ratio,
+        "jaw_width": jaw_width,
+        "cheek_fullness": cheek_fullness,
+        "sculpt_features": true,
+        "sub": 4
     });
 
     if let Some(ov) = overrides.and_then(Value::as_object) {
-        if let Some(ov_morphs) = ov
-            .get("base")
-            .and_then(|b| b.get("morphs"))
-            .and_then(Value::as_object)
-        {
-            if let Some(dst_morphs) = spec
-                .pointer_mut("/base/morphs")
-                .and_then(Value::as_object_mut)
-            {
-                for (k, v) in ov_morphs {
-                    dst_morphs.insert(k.clone(), v.clone());
-                }
-            }
-        }
         if let Some(dst) = spec.as_object_mut() {
             for (k, v) in ov {
-                if k != "base" {
-                    dst.insert(k.clone(), v.clone());
-                }
+                dst.insert(k.clone(), v.clone());
             }
         }
     }
@@ -92,7 +77,7 @@ pub fn build_head_bust_ir_from_measure_doc(
 
     let mut ir = ConstructionIr {
         object_id: object_id.to_string(),
-        description: format!("Parametric bust compiled from MeasureDoc ({})", doc.source),
+        description: format!("Parametric head_form compiled from MeasureDoc ({})", doc.source),
         unit: "m".to_string(),
         materials,
         components: vec![ComponentNode {
@@ -100,7 +85,7 @@ pub fn build_head_bust_ir_from_measure_doc(
             role: "bust".to_string(),
             parent: None,
             geometry: GeometryIntent::ParametricSpec {
-                builder: "head_bust".to_string(),
+                builder: "head_form".to_string(),
                 spec,
                 include_attachments: Some(include_attachments),
             },
@@ -127,18 +112,18 @@ mod tests {
             version: 1,
             source: "portrait_ref.png".into(),
             reference_height_m: 0.25,
-            aspect_ratio: 0.68,
-            depth_ratio: Some(0.75),
+            aspect_ratio: 0.72,
+            depth_ratio: Some(0.80),
             symmetry_x: Some(0.95),
             slice_widths: vec![
                 SliceWidthSample {
                     z_frac: 0.30,
-                    width_ratio: 0.55,
+                    width_ratio: 0.56,
                     center_x_offset: 0.0,
                 },
                 SliceWidthSample {
                     z_frac: 0.50,
-                    width_ratio: 0.66,
+                    width_ratio: 0.70,
                     center_x_offset: 0.0,
                 },
             ],
@@ -148,13 +133,13 @@ mod tests {
             default_tolerance: 0.15,
         };
         let overrides = json!({
-            "base": { "morphs": { "male": 0.9, "subsurf": 0 } },
-            "hair_groom": { "style": "pompadour", "clumps": 16, "strands": 3 }
+            "chin_width": 0.42,
+            "sub": 4
         });
-        let ir = build_head_bust_ir_from_measure_doc("portrait_bust", &doc, Some(&overrides), true)
+        let ir = build_head_bust_ir_from_measure_doc("portrait_bust", &doc, Some(&overrides), false)
             .expect("build ir from measure doc");
         let (res, _) = plan_and_build(&ir).expect("plan_and_build bust");
-        assert!(res.total_vertices > 4300);
+        assert!(res.total_vertices > 1000);
         assert!(res
             .constraint_results
             .iter()

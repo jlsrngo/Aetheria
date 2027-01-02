@@ -405,7 +405,7 @@ async fn rig_studio_stage_e_measure_reference_head_bust_and_critic_e2e() {
     let compiled = &measured["compiledConstraints"];
     assert!(compiled["constraints"].as_array().is_some_and(|c| c.len() >= 6));
     let head_spec = measured["headSpec"].clone();
-    assert!(head_spec["base"]["morphs"]["jaw_width"].as_f64().is_some());
+    assert!(head_spec["jaw_width"].as_f64().is_some());
 
     let build_from_measured = |width_m: f64| {
         json!({
@@ -455,7 +455,7 @@ async fn rig_studio_stage_e_measure_reference_head_bust_and_critic_e2e() {
             "action": "universal_build",
             "constructionIr": {
                 "objectId": "measured_head_bust",
-                "description": "Head bust built through ParametricSpec receiver",
+                "description": "Head form built through ParametricSpec receiver",
                 "unit": "m",
                 "components": [
                     {
@@ -463,9 +463,8 @@ async fn rig_studio_stage_e_measure_reference_head_bust_and_critic_e2e() {
                         "role": "bust",
                         "geometry": {
                             "kind": "parametricSpec",
-                            "builder": "head_bust",
-                            "spec": head_spec,
-                            "includeAttachments": true
+                            "builder": "head_form",
+                            "spec": head_spec
                         }
                     }
                 ]
@@ -473,9 +472,10 @@ async fn rig_studio_stage_e_measure_reference_head_bust_and_critic_e2e() {
         }),
     )
     .await;
-    assert_eq!(bust_build["allConstraintsPassed"], true, "ParametricSpec head_bust constraints failed: {bust_build:?}");
-    assert!(bust_build["build"]["totalVertices"].as_u64().unwrap_or(0) > 4300);
-    assert!(bust_build["build"]["totalFaces"].as_u64().unwrap_or(0) > 4000);
+    assert_eq!(bust_build["ok"], true, "ParametricSpec head_form failed: {bust_build:?}");
+    assert_eq!(bust_build["allConstraintsPassed"], true);
+    assert!(bust_build["build"]["totalVertices"].as_u64().unwrap_or(0) > 1000);
+    assert!(bust_build["build"]["totalFaces"].as_u64().unwrap_or(0) > 1000);
 
     let crit_bad = execute_rig_studio(
         &ws,

@@ -4,15 +4,18 @@ pub fn rig_studio_tool_definition() -> Value {
     let mut props = match json!({
         "action": {
             "type": "string",
-            "enum": ["describe", "forma_pipe", "forma_tx", "forma_inspect", "forma_export", "analyze_reference", "measure_reference", "critique_render", "review_model", "universal_build", "unified_character", "unified_set_motion", "unified_render_video"],
-            "description": "Operation: `describe`, Forma tools (`forma_pipe`, `forma_tx`, `forma_inspect`, `forma_export`), `analyze_reference`, `measure_reference` (pure-Rust image -> MeasureDoc JSON + compiled Tahap B SemanticConstraints + optional headSpec for build_head_bust_from_json), `critique_render` (pure-Rust Critic comparing reference vs render PNG on mask IoU, per-height slice deltas, and landmark L2 errors), `review_model`, `universal_build`, `unified_character`, `unified_set_motion`, and `unified_render_video`."
+            "enum": ["describe", "forma_pipe", "forma_tx", "forma_inspect", "forma_export", "geo_nodes", "analyze_reference", "measure_reference", "critique_render", "review_model", "universal_build", "unified_character", "unified_set_motion", "unified_render_video"],
+            "description": "Operation: `describe`, Forma tools (`forma_pipe`, `forma_tx`, `forma_inspect`, `forma_export`), `geo_nodes` (non-destructive procedural `GeometryNodeGraph` evaluation & GLB export), `analyze_reference`, `measure_reference` (pure-Rust image -> MeasureDoc JSON + compiled Tahap B SemanticConstraints + optional headSpec for `head_form`), `critique_render` (pure-Rust Critic comparing reference vs render PNG on mask IoU, per-height slice deltas, and landmark L2 errors), `review_model`, `universal_build`, `unified_character`, `unified_set_motion`, and `unified_render_video`."
         },
-        "topic": { "type": "string", "enum": ["capabilities", "styles", "packs", "constraint_packs", "plan", "forma_pipe", "character_forma", "forma_compact", "forma_gbnf", "material", "deform", "curves", "uv", "remesh", "scene", "print"], "description": "For `describe`: compact engine topic, constraint packs catalog (`packs`), or Forma progressive spec topic." }
+        "topic": { "type": "string", "enum": ["capabilities", "styles", "packs", "constraint_packs", "plan", "forma_pipe", "geo_nodes", "character_forma", "forma_compact", "forma_gbnf", "material", "deform", "curves", "uv", "remesh", "scene", "print"], "description": "For `describe`: compact engine topic, constraint packs catalog (`packs`), `geo_nodes` schema, or Forma progressive spec topic." }
     }) {
         Value::Object(map) => map,
         _ => serde_json::Map::new(),
     };
     if let Value::Object(extra_forma) = json!({
+        "graph": { "type": "object", "description": "For `geo_nodes`: non-destructive `GeometryNodeGraph` JSON (`{ nodes: { id: { kind, ... } }, outputNode }`)." },
+        "graphs": { "type": "object", "description": "For `geo_nodes`: multi-part map `{ partName: GeometryNodeGraph }` evaluated in order with prior parts available as `external_mesh` inputs." },
+        "timeS": { "type": "number", "description": "For `geo_nodes`: optional evaluation timestamp in seconds (default 0.0)." },
         "script": { "type": "string", "description": "For `forma_pipe` / `forma_export`: Forma-Pipe (`Dialect::Pipe`) or Compact DSL (`Dialect::Compact`) script. COORDINATE SYSTEM IS STRICTLY Z-UP (+X right, +Y depth/forward, +Z up; floor is Z=0). All primitives (`box(sx,sy,sz)`, `cyl(r,h,axis=z)`) are centered at origin and aligned to Z-up; use `z0=Z` or `at=(x,y,z)` to place vertically along Z. NEVER treat Y as height — GLB export automatically converts Z-up -> glTF Y-up." },
         "dialect": { "type": "string", "enum": ["pipe", "compact"], "description": "For `forma_pipe`: DSL dialect (`pipe` default)." },
         "strict": { "type": "boolean", "description": "For `forma_pipe`: reject non-manifold / non-watertight solids (default true)." },

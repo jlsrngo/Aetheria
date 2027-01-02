@@ -1320,6 +1320,378 @@ pub enum GeoNodeKind {
     EdgeVertices {
         mesh: String,
     },
+    QuadSphere {
+        #[serde(default = "default_one_f64")]
+        radius: f64,
+        #[serde(default = "default_quadsphere_sub")]
+        subdivisions: usize,
+    },
+    HeadForm(crate::core::primitives::HeadFormParams),
+    TaperedTube {
+        points: Vec<[f64; 3]>,
+        #[serde(default = "default_tube_r")]
+        radius: f64,
+        #[serde(default)]
+        r_start: Option<f64>,
+        #[serde(default)]
+        r_end: Option<f64>,
+        #[serde(default = "default_one_f64")]
+        mid_scale: f64,
+        #[serde(default = "default_one_f64")]
+        aspect: f64,
+        #[serde(default = "default_radial_segs")]
+        segs: usize,
+        #[serde(default)]
+        closed: bool,
+    },
+    SmoothBoolean {
+        a: String,
+        b: String,
+        #[serde(default = "default_union_op")]
+        op: String,
+        #[serde(default = "default_smooth_blend")]
+        blend: f64,
+        #[serde(default)]
+        voxel_size: f64,
+    },
+    MirrorMesh {
+        input: String,
+        #[serde(default = "default_axis_x")]
+        axis: String,
+        #[serde(default)]
+        use_clip: bool,
+        #[serde(default = "default_merge_thresh")]
+        merge_threshold: f64,
+        #[serde(default)]
+        union: bool,
+    },
+    EllipsoidRecess {
+        input: String,
+        center: [f64; 3],
+        radii: [f64; 3],
+        #[serde(default = "default_dir_y")]
+        dir: [f64; 3],
+        depth: f64,
+        #[serde(default)]
+        mirror_x: bool,
+    },
+    SculptOp {
+        input: String,
+        #[serde(default = "default_sculpt_mode")]
+        mode: String,
+        #[serde(default)]
+        at: Option<[f64; 3]>,
+        #[serde(default)]
+        path: Vec<[f64; 3]>,
+        radius: f64,
+        strength: f64,
+        #[serde(default)]
+        dir: [f64; 3],
+        #[serde(default)]
+        mirror_x: bool,
+        #[serde(default)]
+        subdivs: usize,
+    },
+    Shrinkwrap {
+        input: String,
+        target: String,
+        #[serde(default)]
+        offset: f64,
+        #[serde(default = "default_one_f64")]
+        strength: f64,
+        #[serde(default)]
+        max_dist: f64,
+        #[serde(default)]
+        dir: Option<[f64; 3]>,
+        #[serde(default)]
+        preserve_thickness: bool,
+    },
+    ModifierStack {
+        input: String,
+        stack: crate::modifiers::ModifierStack,
+    },
+    SmoothUnion {
+        inputs: Vec<String>,
+        #[serde(default = "default_smooth_blend")]
+        blend: f64,
+        #[serde(default)]
+        voxel_size: f64,
+    },
+    SurfaceTube {
+        target: String,
+        points: Vec<[f64; 3]>,
+        #[serde(default)]
+        bbox_relative: bool,
+        #[serde(default)]
+        dir: Option<[f64; 3]>,
+        #[serde(default)]
+        offset: f64,
+        #[serde(default)]
+        offset_start: Option<f64>,
+        #[serde(default)]
+        offset_end: Option<f64>,
+        #[serde(default = "default_subdivide_path")]
+        subdivide_path: usize,
+        #[serde(default = "default_tube_r")]
+        radius: f64,
+        #[serde(default)]
+        r_start: Option<f64>,
+        #[serde(default)]
+        r_end: Option<f64>,
+        #[serde(default = "default_one_f64")]
+        mid_scale: f64,
+        #[serde(default = "default_one_f64")]
+        aspect: f64,
+        #[serde(default = "default_radial_segs")]
+        segs: usize,
+        #[serde(default)]
+        closed: bool,
+        #[serde(default)]
+        mirror_x: bool,
+        #[serde(default)]
+        max_dist: f64,
+    },
+    PlaceOnSurface {
+        input: String,
+        target: String,
+        at: [f64; 3],
+        #[serde(default)]
+        bbox_relative: bool,
+        #[serde(default)]
+        dir: Option<[f64; 3]>,
+        #[serde(default)]
+        offset: f64,
+        #[serde(default)]
+        align_normal: bool,
+        #[serde(default = "default_neg_y")]
+        align_axis: [f64; 3],
+        #[serde(default)]
+        mirror_x: bool,
+        #[serde(default)]
+        max_dist: f64,
+    },
+    SurfaceRecess {
+        input: String,
+        at: [f64; 3],
+        #[serde(default)]
+        bbox_relative: bool,
+        #[serde(default)]
+        ray_dir: Option<[f64; 3]>,
+        radii: [f64; 3],
+        #[serde(default)]
+        dir: Option<[f64; 3]>,
+        depth: f64,
+        #[serde(default)]
+        mirror_x: bool,
+        #[serde(default)]
+        max_dist: f64,
+    },
+    SurfaceRibbon {
+        target: String,
+        points: Vec<[f64; 3]>,
+        #[serde(default)]
+        bbox_relative: bool,
+        #[serde(default)]
+        dir: Option<[f64; 3]>,
+        #[serde(default)]
+        offset: f64,
+        #[serde(default)]
+        offset_start: Option<f64>,
+        #[serde(default)]
+        offset_mid: Option<f64>,
+        #[serde(default)]
+        offset_end: Option<f64>,
+        #[serde(default = "default_one_f64")]
+        project_strength: f64,
+        #[serde(default = "default_subdivide_path")]
+        subdivide_path: usize,
+        #[serde(default = "default_ribbon_w")]
+        width: f64,
+        #[serde(default)]
+        w_start: Option<f64>,
+        #[serde(default)]
+        w_end: Option<f64>,
+        #[serde(default = "default_ribbon_th")]
+        thickness: f64,
+        #[serde(default)]
+        th_start: Option<f64>,
+        #[serde(default)]
+        th_end: Option<f64>,
+        #[serde(default)]
+        ridges: usize,
+        #[serde(default = "default_ridge_depth")]
+        ridge_depth: f64,
+        #[serde(default)]
+        ridge_skew: f64,
+        #[serde(default = "default_ridge_sharpness")]
+        ridge_sharpness: f64,
+        #[serde(default)]
+        roll_start_deg: f64,
+        #[serde(default)]
+        roll_end_deg: f64,
+        #[serde(default)]
+        mirror_x: bool,
+        #[serde(default)]
+        max_dist: f64,
+    },
+    StrandCluster {
+        target: String,
+        points: Vec<[f64; 3]>,
+        #[serde(default)]
+        bbox_relative: bool,
+        #[serde(default)]
+        dir: Option<[f64; 3]>,
+        #[serde(default)]
+        offset: f64,
+        #[serde(default)]
+        offset_start: Option<f64>,
+        #[serde(default)]
+        offset_mid: Option<f64>,
+        #[serde(default)]
+        offset_end: Option<f64>,
+        #[serde(default = "default_one_f64")]
+        project_strength: f64,
+        #[serde(default = "default_subdivide_path")]
+        subdivide_path: usize,
+        #[serde(default = "default_ribbon_w")]
+        width: f64,
+        #[serde(default)]
+        w_start: Option<f64>,
+        #[serde(default)]
+        w_end: Option<f64>,
+        #[serde(default = "default_ribbon_th")]
+        thickness: f64,
+        #[serde(default)]
+        th_start: Option<f64>,
+        #[serde(default)]
+        th_end: Option<f64>,
+        #[serde(default = "default_strand_count")]
+        strands: usize,
+        #[serde(default = "default_strand_radial_segs")]
+        radial_segs: usize,
+        #[serde(default = "default_strand_aspect")]
+        aspect: f64,
+        #[serde(default = "default_clump_taper")]
+        clump_taper: f64,
+        #[serde(default)]
+        tip_flare: f64,
+        #[serde(default)]
+        twist_turns: f64,
+        #[serde(default = "default_strand_jitter")]
+        jitter: f64,
+        #[serde(default = "default_strand_seed")]
+        seed: u64,
+        #[serde(default)]
+        roll_start_deg: f64,
+        #[serde(default)]
+        roll_end_deg: f64,
+        #[serde(default)]
+        mirror_x: bool,
+        #[serde(default)]
+        max_dist: f64,
+    },
+    PlaneTrim {
+        input: String,
+        point: [f64; 3],
+        #[serde(default)]
+        bbox_relative: bool,
+        normal: [f64; 3],
+        #[serde(default = "default_plane_softness")]
+        softness: f64,
+        #[serde(default = "default_one_f64")]
+        strength: f64,
+        #[serde(default)]
+        region_radius: f64,
+        #[serde(default)]
+        mirror_x: bool,
+    },
+    SurfaceSculpt {
+        input: String,
+        #[serde(default = "default_sculpt_mode")]
+        mode: String,
+        #[serde(default)]
+        at: Option<[f64; 3]>,
+        #[serde(default)]
+        path: Vec<[f64; 3]>,
+        #[serde(default)]
+        bbox_relative: bool,
+        #[serde(default)]
+        ray_dir: Option<[f64; 3]>,
+        #[serde(default = "default_subdivide_path")]
+        subdivide_path: usize,
+        radius: f64,
+        strength: f64,
+        #[serde(default)]
+        dir: Option<[f64; 3]>,
+        #[serde(default)]
+        invert: bool,
+        #[serde(default)]
+        falloff: Option<String>,
+        #[serde(default)]
+        hardness: f64,
+        #[serde(default)]
+        autosmooth: f64,
+        #[serde(default)]
+        crease_pinch: f64,
+        #[serde(default)]
+        taper_start: f64,
+        #[serde(default)]
+        taper_end: f64,
+        #[serde(default)]
+        rake_teeth: usize,
+        #[serde(default)]
+        subdivs: usize,
+        #[serde(default)]
+        mirror_x: bool,
+        #[serde(default)]
+        max_dist: f64,
+    },
+}
+
+fn default_quadsphere_sub() -> usize {
+    3
+}
+fn default_tube_r() -> f64 {
+    0.01
+}
+fn default_ribbon_w() -> f64 {
+    0.03
+}
+fn default_ribbon_th() -> f64 {
+    0.006
+}
+fn default_ridge_depth() -> f64 {
+    0.35
+}
+fn default_ridge_sharpness() -> f64 {
+    0.55
+}
+fn default_plane_softness() -> f64 {
+    0.008
+}
+fn default_union_op() -> String {
+    "union".to_string()
+}
+fn default_smooth_blend() -> f64 {
+    0.02
+}
+fn default_axis_x() -> String {
+    "x".to_string()
+}
+fn default_merge_thresh() -> f64 {
+    1e-4
+}
+fn default_dir_y() -> [f64; 3] {
+    [0.0, 1.0, 0.0]
+}
+fn default_neg_y() -> [f64; 3] {
+    [0.0, -1.0, 0.0]
+}
+fn default_subdivide_path() -> usize {
+    2
+}
+fn default_sculpt_mode() -> String {
+    "clay".to_string()
 }
 
 fn default_corner_domain() -> String {
@@ -1458,6 +1830,24 @@ fn default_handle_mode_both() -> String {
 }
 fn default_gp_color_mode_stroke() -> String {
     "stroke".to_string()
+}
+fn default_strand_count() -> usize {
+    7
+}
+fn default_strand_radial_segs() -> usize {
+    8
+}
+fn default_strand_aspect() -> f64 {
+    0.65
+}
+fn default_clump_taper() -> f64 {
+    0.72
+}
+fn default_strand_jitter() -> f64 {
+    0.25
+}
+fn default_strand_seed() -> u64 {
+    1
 }
 
 #[path = "graph_eval.rs"]

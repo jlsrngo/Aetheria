@@ -1093,32 +1093,52 @@ pub fn materialize_direct_geometry_intent(
         GeometryIntent::ParametricSpec {
             builder,
             spec,
-            include_attachments,
+            ..
         } => {
             let key = builder.trim().to_ascii_lowercase();
             match key.as_str() {
-                "head_bust" | "head_spec" => {
-                    let spec_str = serde_json::to_string(spec)
-                        .map_err(|e| format!("[CHECK] Failed serializing ParametricSpec: {e}"))?;
-                    let built =
-                        geometry::core::primitives::build_head_bust_from_json(&spec_str, op_id)
-                            .map_err(|e| format!("[CHECK] {e}"))?;
-                    let mut out = built.head;
-                    if include_attachments.unwrap_or(true) {
-                        if let Some(ref eyes) = built.eyes {
-                            out.append_mesh(eyes);
+                "head_form" | "head_bust" | "head_spec" => {
+                    let mut params: geometry::core::primitives::HeadFormParams =
+                        serde_json::from_value(spec.clone()).unwrap_or_default();
+                    if let Some(m) = spec
+                        .get("base")
+                        .and_then(|b| b.get("morphs"))
+                        .and_then(|m| m.as_object())
+                    {
+                        if let Some(v) = m.get("scale").and_then(|x| x.as_f64()) {
+                            params.height = (0.24 * v).clamp(0.05, 2.0);
                         }
-                        if let Some(ref brows) = built.brows {
-                            out.append_mesh(brows);
+                        if let Some(v) = m.get("jaw_width").and_then(|x| x.as_f64()) {
+                            params.jaw_width = (v * 0.70).clamp(0.40, 1.05);
                         }
-                        if let Some(ref hair) = built.hair {
-                            out.append_mesh(hair);
+                        if let Some(v) = m.get("cheek_width").and_then(|x| x.as_f64()) {
+                            params.cheek_fullness = ((v - 0.70) * 0.5).clamp(0.0, 0.5);
+                        }
+                        if let Some(v) = m.get("nose_length").and_then(|x| x.as_f64()) {
+                            params.nose_length = (0.21 * v).clamp(0.08, 0.34);
+                        }
+                        if let Some(v) = m.get("nose_width").and_then(|x| x.as_f64()) {
+                            params.nose_width = (0.16 * v).clamp(0.08, 0.30);
+                        }
+                        if let Some(v) = m.get("nose_proj").and_then(|x| x.as_f64()) {
+                            params.nose_projection = (0.072 * v).clamp(0.02, 0.14);
+                        }
+                        if let Some(v) = m.get("mouth_width").and_then(|x| x.as_f64()) {
+                            params.mouth_width = (0.28 * v).clamp(0.14, 0.46);
+                        }
+                        if let Some(v) = m.get("lip_fullness").and_then(|x| x.as_f64()) {
+                            params.lip_fullness = (0.020 * v).clamp(0.005, 0.06);
+                        }
+                        if let Some(v) = m.get("brow_prominence").and_then(|x| x.as_f64()) {
+                            params.brow_prominence = (0.032 * v).clamp(0.0, 0.08);
                         }
                     }
-                    Ok(Some(out))
+                    let mesh = geometry::core::primitives::make_head_form(&params, op_id)
+                        .map_err(|e| format!("[CHECK] {e}"))?;
+                    Ok(Some(mesh))
                 }
                 other => Err(format!(
-                    "[CHECK] Unsupported ParametricSpec builder '{other}' (supported: head_bust)"
+                    "[CHECK] Unsupported ParametricSpec builder '{other}' (supported: head_form)"
                 )),
             }
         }

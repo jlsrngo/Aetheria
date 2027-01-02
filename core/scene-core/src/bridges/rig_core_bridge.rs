@@ -1484,6 +1484,7 @@ mod tests {
             iridescence: 0.0,
             anisotropy: 0.6,
             mtoon: None,
+            base_color_png: None,
         }];
         mesh.materials[0].emissive = [0.2, 0.0, 0.0];
         let mut rig = RigSystem::new();

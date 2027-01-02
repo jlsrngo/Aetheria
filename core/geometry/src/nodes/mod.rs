@@ -7,6 +7,7 @@ pub mod eval_bundle;
 pub mod eval_curve;
 pub mod eval_gp;
 pub mod eval_mesh;
+pub mod eval_organic;
 pub mod eval_points;
 pub mod eval_primitives;
 pub mod eval_sim;

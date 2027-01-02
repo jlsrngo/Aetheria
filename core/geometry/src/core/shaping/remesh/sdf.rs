@@ -165,7 +165,10 @@ fn rasterize_narrow_band_sdf(
 }
 
 #[inline]
-fn sdf_smin(a: f64, b: f64, k: f64) -> f64 {
+pub(crate) fn sdf_smin(a: f64, b: f64, k: f64) -> f64 {
+    if k <= 1e-12 {
+        return a.min(b);
+    }
     let h = (k - (a - b).abs()).max(0.0) / k;
     a.min(b) - h * h * k * 0.25
 }
@@ -210,13 +213,13 @@ pub fn sdf_boolean_blend(
     } else {
         (diag / 44.0).min(smooth_k * 0.40).max(max_span / 96.0)
     };
-    if max_span / h > 104.0 {
-        h = max_span / 104.0;
+    if max_span / h > 152.0 {
+        h = max_span / 152.0;
     }
 
-    let nx = ((span_x / h).ceil() as usize + 4).clamp(6, 112);
-    let ny = ((span_y / h).ceil() as usize + 4).clamp(6, 112);
-    let nz = ((span_z / h).ceil() as usize + 4).clamp(6, 112);
+    let nx = ((span_x / h).ceil() as usize + 4).clamp(6, 160);
+    let ny = ((span_y / h).ceil() as usize + 4).clamp(6, 160);
+    let nz = ((span_z / h).ceil() as usize + 4).clamp(6, 160);
     let center = bb.center();
     let origin = Vec3::new(
         center.x - 0.5 * (nx - 1) as f64 * h,
@@ -240,6 +243,92 @@ pub fn sdf_boolean_blend(
         };
     }
 
+    let mut out = extract_sdf_surface_nets(&mut phi, origin, nx, ny, nz, h, "sdf_blend", 2, op_id)?;
+    out.materials = a.materials.clone();
+    out.smooth_angle_deg = Some(a.smooth_angle_deg.unwrap_or(45.0).max(45.0));
+    Ok(out)
+}
+
+pub fn sdf_smooth_union_many(
+    meshes: &[&PolyMesh],
+    smooth_k: f64,
+    voxel_size: f64,
+    op_id: u32,
+) -> Result<PolyMesh, String> {
+    if meshes.is_empty() {
+        return Err("sdf_smooth_union_many: empty input list".into());
+    }
+    if meshes.len() == 1 {
+        return Ok(meshes[0].clone());
+    }
+    if meshes.iter().any(|m| m.faces.is_empty()) {
+        return Err("sdf_smooth_union_many: empty input mesh".into());
+    }
+    let k = if smooth_k.is_finite() && smooth_k > 0.0 {
+        smooth_k
+    } else {
+        1e-5
+    };
+    let mut bb = meshes[0].aabb();
+    for m in &meshes[1..] {
+        let mb = m.aabb();
+        bb.min = Vec3::new(bb.min.x.min(mb.min.x), bb.min.y.min(mb.min.y), bb.min.z.min(mb.min.z));
+        bb.max = Vec3::new(bb.max.x.max(mb.max.x), bb.max.y.max(mb.max.y), bb.max.z.max(mb.max.z));
+    }
+    let sz = bb.size();
+    let diag = sz.len().max(1e-4);
+    let pad = k * 1.25;
+    let span_x = sz.x + 2.0 * pad;
+    let span_y = sz.y + 2.0 * pad;
+    let span_z = sz.z + 2.0 * pad;
+    let max_span = span_x.max(span_y).max(span_z);
+
+    let mut h = if voxel_size.is_finite() && voxel_size > 1e-5 {
+        voxel_size
+    } else {
+        (diag / 44.0).min(k * 0.40).max(max_span / 96.0)
+    };
+    if max_span / h > 152.0 {
+        h = max_span / 152.0;
+    }
+
+    let nx = ((span_x / h).ceil() as usize + 4).clamp(6, 160);
+    let ny = ((span_y / h).ceil() as usize + 4).clamp(6, 160);
+    let nz = ((span_z / h).ceil() as usize + 4).clamp(6, 160);
+    let center = bb.center();
+    let origin = Vec3::new(
+        center.x - 0.5 * (nx - 1) as f64 * h,
+        center.y - 0.5 * (ny - 1) as f64 * h,
+        center.z - 0.5 * (nz - 1) as f64 * h,
+    );
+    let band = k + 2.5 * h;
+
+    let mut phi = rasterize_narrow_band_sdf(meshes[0], origin, nx, ny, nz, h, band);
+    for m in &meshes[1..] {
+        let dm = rasterize_narrow_band_sdf(m, origin, nx, ny, nz, h, band);
+        for i in 0..phi.len() {
+            phi[i] = sdf_smin(phi[i], dm[i], k);
+        }
+    }
+
+    let mut out = extract_sdf_surface_nets(&mut phi, origin, nx, ny, nz, h, "sdf_union_all", 2, op_id)?;
+    out.materials = meshes[0].materials.clone();
+    out.smooth_angle_deg = Some(meshes[0].smooth_angle_deg.unwrap_or(80.0).max(60.0));
+    Ok(out)
+}
+
+#[expect(clippy::too_many_arguments, reason = "SDF grid dimensions and extraction options")]
+pub(crate) fn extract_sdf_surface_nets(
+    phi: &mut [f64],
+    origin: Vec3,
+    nx: usize,
+    ny: usize,
+    nz: usize,
+    h: f64,
+    face_tag: &str,
+    smooth_iters: usize,
+    op_id: u32,
+) -> Result<PolyMesh, String> {
     let gidx = |ix: usize, iy: usize, iz: usize| (iz * ny + iy) * nx + ix;
     for _ in 0..24 {
         let mut changed = false;
@@ -318,8 +407,7 @@ pub fn sdf_boolean_blend(
     }
 
     let mut out = PolyMesh::new();
-    out.materials = a.materials.clone();
-    out.smooth_angle_deg = Some(a.smooth_angle_deg.unwrap_or(45.0).max(45.0));
+    out.smooth_angle_deg = Some(60.0);
 
     let cnx = nx - 1;
     let cny = ny - 1;
@@ -402,9 +490,9 @@ pub fn sdf_boolean_blend(
         |v0: Option<usize>, v1: Option<usize>, v2: Option<usize>, v3: Option<usize>, flip: bool| {
             if let (Some(a), Some(b), Some(c), Some(d)) = (v0, v1, v2, v3) {
                 if flip {
-                    out.add_face(smallvec![a, d, c, b], op_id, Some("sdf_blend"));
+                    out.add_face(smallvec![a, d, c, b], op_id, Some(face_tag));
                 } else {
-                    out.add_face(smallvec![a, b, c, d], op_id, Some("sdf_blend"));
+                    out.add_face(smallvec![a, b, c, d], op_id, Some(face_tag));
                 }
             }
         };
@@ -462,9 +550,111 @@ pub fn sdf_boolean_blend(
     }
 
     if out.faces.is_empty() {
-        return Err("sdf_boolean_blend: produced empty surface".into());
+        return Err(format!("{face_tag}: produced empty surface"));
     }
-    crate::ops::taubin_smooth_in_place(&mut out, 2, 0.2863, -0.3008);
+    project_verts_to_isosurface(&mut out, phi, origin, nx, ny, nz, h, 2, 0.45 * h);
+    if smooth_iters > 0 {
+        crate::ops::taubin_smooth_in_place(&mut out, smooth_iters, 0.2863, -0.3008);
+    }
     out.ensure_outward_winding();
     Ok(out)
+}
+
+#[inline]
+fn sample_trilinear(
+    phi: &[f64],
+    origin: Vec3,
+    nx: usize,
+    ny: usize,
+    nz: usize,
+    h: f64,
+    p: Vec3,
+) -> Option<f64> {
+    let inv_h = 1.0 / h;
+    let fx = (p.x - origin.x) * inv_h;
+    let fy = (p.y - origin.y) * inv_h;
+    let fz = (p.z - origin.z) * inv_h;
+    if fx < 0.0
+        || fy < 0.0
+        || fz < 0.0
+        || fx >= (nx - 1) as f64
+        || fy >= (ny - 1) as f64
+        || fz >= (nz - 1) as f64
+    {
+        return None;
+    }
+    let ix = fx.floor() as usize;
+    let iy = fy.floor() as usize;
+    let iz = fz.floor() as usize;
+    let tx = fx - ix as f64;
+    let ty = fy - iy as f64;
+    let tz = fz - iz as f64;
+    let gidx = |x: usize, y: usize, z: usize| (z * ny + y) * nx + x;
+    let c000 = phi[gidx(ix, iy, iz)];
+    let c100 = phi[gidx(ix + 1, iy, iz)];
+    let c010 = phi[gidx(ix, iy + 1, iz)];
+    let c110 = phi[gidx(ix + 1, iy + 1, iz)];
+    let c001 = phi[gidx(ix, iy, iz + 1)];
+    let c101 = phi[gidx(ix + 1, iy, iz + 1)];
+    let c011 = phi[gidx(ix, iy + 1, iz + 1)];
+    let c111 = phi[gidx(ix + 1, iy + 1, iz + 1)];
+    let c00 = c000 + (c100 - c000) * tx;
+    let c10 = c010 + (c110 - c010) * tx;
+    let c01 = c001 + (c101 - c001) * tx;
+    let c11 = c011 + (c111 - c011) * tx;
+    let c0 = c00 + (c10 - c00) * ty;
+    let c1 = c01 + (c11 - c01) * ty;
+    Some(c0 + (c1 - c0) * tz)
+}
+
+#[expect(clippy::too_many_arguments, reason = "isosurface projection grid and step parameters")]
+fn project_verts_to_isosurface(
+    mesh: &mut PolyMesh,
+    phi: &[f64],
+    origin: Vec3,
+    nx: usize,
+    ny: usize,
+    nz: usize,
+    h: f64,
+    iters: usize,
+    max_step: f64,
+) {
+    let eps = 0.35 * h;
+    let inv_2eps = 1.0 / (2.0 * eps);
+    let max_f = 1.5 * h;
+    for _ in 0..iters {
+        for v in &mut mesh.verts {
+            let p = *v;
+            let Some(f) = sample_trilinear(phi, origin, nx, ny, nz, h, p) else {
+                continue;
+            };
+            if !f.is_finite() || f.abs() > max_f {
+                continue;
+            }
+            let (Some(fxp), Some(fxn), Some(fyp), Some(fyn), Some(fzp), Some(fzn)) = (
+                sample_trilinear(phi, origin, nx, ny, nz, h, Vec3::new(p.x + eps, p.y, p.z)),
+                sample_trilinear(phi, origin, nx, ny, nz, h, Vec3::new(p.x - eps, p.y, p.z)),
+                sample_trilinear(phi, origin, nx, ny, nz, h, Vec3::new(p.x, p.y + eps, p.z)),
+                sample_trilinear(phi, origin, nx, ny, nz, h, Vec3::new(p.x, p.y - eps, p.z)),
+                sample_trilinear(phi, origin, nx, ny, nz, h, Vec3::new(p.x, p.y, p.z + eps)),
+                sample_trilinear(phi, origin, nx, ny, nz, h, Vec3::new(p.x, p.y, p.z - eps)),
+            ) else {
+                continue;
+            };
+            let grad = Vec3::new((fxp - fxn) * inv_2eps, (fyp - fyn) * inv_2eps, (fzp - fzn) * inv_2eps);
+            let g2 = grad.dot(grad);
+            if !g2.is_finite() || g2 < 1e-12 {
+                continue;
+            }
+            let mut step = grad * (-f / g2);
+            let slen = step.len();
+            if slen > max_step {
+                step = step * (max_step / slen);
+            }
+            let cand = p + step;
+            if cand.is_finite() {
+                *v = cand;
+            }
+        }
+    }
 }

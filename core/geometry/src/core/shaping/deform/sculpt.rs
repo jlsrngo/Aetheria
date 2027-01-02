@@ -46,6 +46,7 @@ pub enum SculptMode {
     Simplify,
     Paint,
     Cloth,
+    Rake,
 }
 
 pub(super) fn compute_area_weighted_vertex_normals(mesh: &PolyMesh) -> Vec<Vec3> {
@@ -274,6 +275,9 @@ pub struct SculptParams<'a> {
     pub gravity_dir: Option<Vec3>,
     pub simplify_detail_size: f64,
     pub pose_origin: SculptPoseOrigin,
+    pub taper_start: f64,
+    pub taper_end: f64,
+    pub rake_teeth: usize,
 }
 
 pub(super) fn sculpt_adjacency(mesh: &PolyMesh) -> Vec<Vec<usize>> {
@@ -1094,150 +1098,6 @@ pub fn deform_sculpt_ex(
     Ok(result)
 }
 
-pub fn deform_sculpt_stroke(
-    mesh: &PolyMesh,
-    mode: SculptMode,
-    path: &[Vec3],
-    radius: f64,
-    strength: f64,
-    dir: Vec3,
-    subdivs: usize,
-    params: SculptParams<'_>,
-    op_id: u32,
-) -> Result<PolyMesh, String> {
-    if path.is_empty() {
-        return Err("[CHECK] sculpt stroke path must not be empty".into());
-    }
-    if path.iter().any(|p| !p.is_finite()) {
-        return Err("[CHECK] sculpt stroke path points must be finite".into());
-    }
-    if !radius.is_finite() || radius <= 1e-6 {
-        return Err(format!(
-            "sculpt: radius must be finite and > 0 (got {radius})"
-        ));
-    }
-    let spacing = radius * 0.25;
-    let mut centers: Vec<Vec3> = vec![path[0]];
-    let mut carry = 0.0f64;
-    for seg in path.windows(2) {
-        let (a, b) = (seg[0], seg[1]);
-        let len = (b - a).len();
-        if len < 1e-15 {
-            continue;
-        }
-        let dirv = (b - a) / len;
-        let mut d = spacing - carry;
-        while d < len {
-            centers.push(a + (b - a) * (d / len));
-            d += spacing;
-        }
-        carry = len - (d - spacing);
-        let _ = dirv;
-    }
-    if let Some(&last) = path.last() {
-        if centers.last() != Some(&last) {
-            centers.push(last);
-        }
-    }
-    if centers.len() > 512 {
-        return Err("[CHECK] sculpt stroke exceeds 512 dabs; increase radius or shorten path".into());
-    }
-    let mut cur = if subdivs > 0 {
-        crate::ops::subsurf_catmull_clark(mesh, subdivs, op_id)
-    } else {
-        mesh.clone()
-    };
-    let is_cloth = matches!(mode, SculptMode::Cloth | SculptMode::ClothFold);
-    let mut cloth_edges = if is_cloth {
-        collect_cloth_rest_edges(&cur)
-    } else {
-        Vec::new()
-    };
-    let mut cloth_vel = if is_cloth {
-        vec![Vec3::ZERO; cur.verts.len()]
-    } else {
-        Vec::new()
-    };
-    let rest_pos = if params.rest_verts.is_none() && matches!(mode, SculptMode::Layer | SculptMode::Clay) {
-        Some(cur.verts.clone())
-    } else {
-        None
-    };
-    let rest_nrm = if params.rest_normals.is_none() && matches!(mode, SculptMode::Layer | SculptMode::Clay) {
-        Some(compute_area_weighted_vertex_normals(&cur))
-    } else {
-        None
-    };
-    let mut stroke_params = params;
-    if let Some(ref rv) = rest_pos {
-        stroke_params.rest_verts = Some(rv.as_slice());
-    }
-    if let Some(ref rn) = rest_nrm {
-        stroke_params.rest_normals = Some(rn.as_slice());
-    }
-    for c in centers {
-        let mut dab_params = stroke_params;
-        if dab_params.mask.is_some_and(|m| m.len() != cur.verts.len()) {
-            dab_params.mask = None;
-        }
-        if dab_params.rest_verts.is_some_and(|r| r.len() != cur.verts.len()) {
-            dab_params.rest_verts = None;
-        }
-        if dab_params.rest_normals.is_some_and(|r| r.len() != cur.verts.len()) {
-            dab_params.rest_normals = None;
-        }
-        if is_cloth {
-            validate_sculpt_mode_inputs(cur.verts.len(), mode, &dab_params)?;
-            let normals = compute_area_weighted_vertex_normals(&cur);
-            let q_r = if dab_params.cloth_deform == SculptClothDeform::SnakeHook {
-                radius * 1.5
-            } else {
-                radius
-            };
-            let affected = sculpt_affected_indices(&cur.verts, c, q_r);
-            let mut in_aff = vec![false; cur.verts.len()];
-            for &i in &affected {
-                in_aff[i] = true;
-            }
-            let deform_kind = resolve_cloth_deform(mode, dab_params.cloth_deform);
-            if cloth_vel.len() != cur.verts.len() {
-                cloth_vel = vec![Vec3::ZERO; cur.verts.len()];
-                cloth_edges = collect_cloth_rest_edges(&cur);
-            }
-            let solved = cloth_deform_solve_stateful(
-                &cur,
-                &normals,
-                &in_aff,
-                c,
-                radius,
-                strength,
-                dir,
-                dab_params.falloff,
-                deform_kind,
-                dab_params.cloth_sim_steps,
-                dab_params.cloth_damping,
-                dab_params.cloth_pin_boundary,
-                &cloth_edges,
-                Some(&mut cloth_vel),
-            );
-            let active_mask = dab_params.mask.or_else(|| {
-                (cur.sculpt_mask.len() == cur.verts.len()).then_some(cur.sculpt_mask.as_slice())
-            });
-            if let Some(mask) = active_mask {
-                for i in 0..cur.verts.len() {
-                    let w = 1.0 - (mask[i] as f64).clamp(0.0, 1.0);
-                    cur.verts[i] = cur.verts[i] + (solved[i] - cur.verts[i]) * w;
-                }
-            } else {
-                cur.verts = solved;
-            }
-        } else {
-            cur = deform_sculpt_ex(&cur, mode, c, radius, strength, dir, 0, dab_params, op_id)?;
-        }
-    }
-    Ok(cur)
-}
-
 fn weld_vert(
     out: &mut PolyMesh,
     weld: &mut std::collections::HashMap<(i64, i64, i64), usize>,
@@ -1809,6 +1669,10 @@ pub(super) fn sculpt_scene_project_displacements(
 #[path = "sculpt_modes.rs"]
 mod sculpt_modes;
 pub(crate) use self::sculpt_modes::*;
+
+#[path = "sculpt_stroke.rs"]
+mod sculpt_stroke;
+pub use self::sculpt_stroke::deform_sculpt_stroke;
 
 #[cfg(test)]
 #[path = "sculpt_tests.rs"]

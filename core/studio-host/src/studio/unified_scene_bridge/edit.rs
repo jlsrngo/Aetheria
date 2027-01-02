@@ -245,6 +245,14 @@ pub async fn handle_unified_edit(Json(req): Json<UnifiedEditRequest>) -> impl In
             scene.set_entity_modifier_stack(eid, stack.clone())?;
         }
 
+        if let Some(ref graphs) = req.geo_node_graphs {
+            let eid = req
+                .entity_id
+                .as_deref()
+                .ok_or_else(|| "[CHECK] geoNodeGraphs edit requires entityId".to_string())?;
+            scene.set_entity_geo_node_graphs(eid, graphs.clone())?;
+        }
+
         let mut skip_post_rebake = false;
         if let Some(ref brush) = req.brush {
             let eid = req

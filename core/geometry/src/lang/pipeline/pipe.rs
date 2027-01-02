@@ -12,104 +12,6 @@ fn parse_bevel_miter(s: &str, ctx: &str) -> Result<crate::core::ops::BevelMiter,
     }
 }
 
-fn parse_sculpt_falloff(s: &str, ctx: &str) -> Result<crate::core::deform::SculptFalloff, String> {
-    match s.to_lowercase().as_str() {
-        "wendland" | "wendland_c2" | "wendlandc2" => {
-            Ok(crate::core::deform::SculptFalloff::WendlandC2)
-        }
-        "smoothstep" | "smooth" => Ok(crate::core::deform::SculptFalloff::Smoothstep),
-        "quadratic" | "sharp" => Ok(crate::core::deform::SculptFalloff::Quadratic),
-        "linear" => Ok(crate::core::deform::SculptFalloff::Linear),
-        "sphere" => Ok(crate::core::deform::SculptFalloff::Sphere),
-        "cosine" => Ok(crate::core::deform::SculptFalloff::Cosine),
-        "constant" => Ok(crate::core::deform::SculptFalloff::Constant),
-        _ => Err(format!(
-            "{ctx}: unknown sculpt falloff '{s}' (use wendland_c2, smoothstep, quadratic, linear, sphere, cosine, constant)"
-        )),
-    }
-}
-
-fn parse_sculpt_mode(s: &str, ctx: &str) -> Result<crate::core::deform::SculptMode, String> {
-    use crate::core::deform::SculptMode;
-    match s.to_lowercase().as_str() {
-        "inflate" => Ok(SculptMode::Inflate),
-        "grab" => Ok(SculptMode::Grab),
-        "pinch" => Ok(SculptMode::Pinch),
-        "flatten" => Ok(SculptMode::Flatten),
-        "crease" => Ok(SculptMode::Crease),
-        "smooth" => Ok(SculptMode::Smooth),
-        "clay_strips" | "claystrips" => Ok(SculptMode::ClayStrips),
-        "layer" => Ok(SculptMode::Layer),
-        "cloth_fold" | "clothfold" => Ok(SculptMode::ClothFold),
-        "multiplane_scrape" | "multiplanescrape" => Ok(SculptMode::MultiplaneScrape),
-        "scrape" => Ok(SculptMode::Scrape),
-        "snake_hook" | "snakehook" => Ok(SculptMode::SnakeHook),
-        "thumb" => Ok(SculptMode::Thumb),
-        "pose" => Ok(SculptMode::Pose),
-        "slide_relax" | "sliderelax" => Ok(SculptMode::SlideRelax),
-        "draw_sharp" | "drawsharp" => Ok(SculptMode::DrawSharp),
-        "rotate" => Ok(SculptMode::Rotate),
-        "boundary" => Ok(SculptMode::Boundary),
-        "fill" => Ok(SculptMode::Fill),
-        "draw" => Ok(SculptMode::Draw),
-        "elastic_deform" | "elasticdeform" => Ok(SculptMode::ElasticDeform),
-        "nudge" => Ok(SculptMode::Nudge),
-        "mask" => Ok(SculptMode::Mask),
-        "face_sets" | "facesets" => Ok(SculptMode::FaceSets),
-        "clay" => Ok(SculptMode::Clay),
-        "clay_thumb" | "claythumb" => Ok(SculptMode::ClayThumb),
-        "topology_rake" | "topologyrake" => Ok(SculptMode::TopologyRake),
-        "draw_vector_displacement" | "vector_displacement" => Ok(SculptMode::DrawVectorDisplacement),
-        "enhance_details" | "enhancedetails" => Ok(SculptMode::EnhanceDetails),
-        "multires_displacement_eraser" => Ok(SculptMode::MultiresDisplacementEraser),
-        "multires_displacement_smear" => Ok(SculptMode::MultiresDisplacementSmear),
-        "scene_project" | "sceneproject" => Ok(SculptMode::SceneProject),
-        "smooth_mask" | "smoothmask" => Ok(SculptMode::SmoothMask),
-        "surface_smooth" | "surfacesmooth" => Ok(SculptMode::SurfaceSmooth),
-        "topology_slide" | "topologyslide" => Ok(SculptMode::TopologySlide),
-        "blur" => Ok(SculptMode::Blur),
-        "blob" => Ok(SculptMode::Blob),
-        "plane" => Ok(SculptMode::Plane),
-        "smear" => Ok(SculptMode::Smear),
-        "trim" => Ok(SculptMode::Trim),
-        "simplify" => Ok(SculptMode::Simplify),
-        "paint" => Ok(SculptMode::Paint),
-        "cloth" => Ok(SculptMode::Cloth),
-        _ => Err(format!("{ctx}: unknown sculpt mode '{s}'")),
-    }
-}
-
-fn parse_boundary_deform(
-    s: &str,
-    ctx: &str,
-) -> Result<crate::core::deform::SculptBoundaryDeform, String> {
-    use crate::core::deform::SculptBoundaryDeform;
-    match s.to_ascii_lowercase().as_str() {
-        "bend" => Ok(SculptBoundaryDeform::Bend),
-        "expand" => Ok(SculptBoundaryDeform::Expand),
-        "twist" => Ok(SculptBoundaryDeform::Twist),
-        "inflate" => Ok(SculptBoundaryDeform::Inflate),
-        "grab" => Ok(SculptBoundaryDeform::Grab),
-        "smooth" => Ok(SculptBoundaryDeform::Smooth),
-        _ => Err(format!("{ctx}: unknown boundary_deform '{s}'")),
-    }
-}
-
-fn parse_elastic_deform(
-    s: &str,
-    ctx: &str,
-) -> Result<crate::core::deform::SculptElasticDeform, String> {
-    use crate::core::deform::SculptElasticDeform;
-    match s.to_ascii_lowercase().as_str() {
-        "grab" => Ok(SculptElasticDeform::Grab),
-        "grab_biscale" | "biscale" => Ok(SculptElasticDeform::GrabBiscale),
-        "grab_triscale" | "triscale" => Ok(SculptElasticDeform::GrabTriscale),
-        "scale" => Ok(SculptElasticDeform::Scale),
-        "twist" => Ok(SculptElasticDeform::Twist),
-        _ => Err(format!("{ctx}: unknown elastic_deform '{s}'")),
-    }
-}
-
 impl<'a> Parser<'a> {
     pub(crate) fn mesh_or_union(&mut self, v: Val, ctx: &str) -> Result<PolyMesh, String> {
         match v {
@@ -646,21 +548,25 @@ impl<'a> Parser<'a> {
                 Ok(mesh)
             }
             "rot" | "rotate" => {
-                let rx = pos
-                    .first()
-                    .map(|v| v.as_num(&ctx))
-                    .transpose()?
-                    .unwrap_or(0.0);
-                let ry = pos
-                    .get(1)
-                    .map(|v| v.as_num(&ctx))
-                    .transpose()?
-                    .unwrap_or(0.0);
-                let rz = pos
-                    .get(2)
-                    .map(|v| v.as_num(&ctx))
-                    .transpose()?
-                    .unwrap_or(0.0);
+                let (rx, ry, rz) = if pos.len() == 1 && matches!(pos[0], Val::List(_)) {
+                    let v = pos[0].as_vec3(&ctx)?;
+                    (v.x, v.y, v.z)
+                } else {
+                    (
+                        pos.first()
+                            .map(|v| v.as_num(&ctx))
+                            .transpose()?
+                            .unwrap_or(0.0),
+                        pos.get(1)
+                            .map(|v| v.as_num(&ctx))
+                            .transpose()?
+                            .unwrap_or(0.0),
+                        pos.get(2)
+                            .map(|v| v.as_num(&ctx))
+                            .transpose()?
+                            .unwrap_or(0.0),
+                    )
+                };
                 mesh.rotate_deg(rx, ry, rz);
                 Ok(mesh)
             }
@@ -822,6 +728,49 @@ impl<'a> Parser<'a> {
                     .or_else(|| kw.get("tag"))
                     .map(|v| v.as_str(&ctx))
                     .transpose()?;
+                let tex_path_opt = kw
+                    .get("texture")
+                    .or_else(|| kw.get("map"))
+                    .or_else(|| kw.get("albedo"))
+                    .map(|v| v.as_str(&ctx))
+                    .transpose()?;
+                let base_color_png = if let Some(raw_path) = tex_path_opt {
+                    let bytes = if let Some(staged) = self.scene.assets.get(raw_path) {
+                        staged.clone()
+                    } else {
+                        let candidate = {
+                            let p = std::path::Path::new(raw_path);
+                            if p.is_absolute() {
+                                raw_path.to_string()
+                            } else if let Some(root) = &self.scene.fs_import_root {
+                                root.join(p).to_string_lossy().into_owned()
+                            } else {
+                                raw_path.to_string()
+                            }
+                        };
+                        let resolved = self
+                            .scene
+                            .resolve_import_path(&candidate)
+                            .map_err(|e| format!("{ctx}: {e}"))?;
+                        std::fs::read(&resolved).map_err(|e| {
+                            format!("{ctx}: failed to read texture '{raw_path}': {e}")
+                        })?
+                    };
+                    if bytes.len() > 16 * 1024 * 1024 {
+                        return Err(format!("{ctx}: texture '{raw_path}' exceeds 16 MiB limit"));
+                    }
+                    if bytes.len() < 8 || &bytes[0..8] != b"\x89PNG\r\n\x1a\n" {
+                        return Err(format!("{ctx}: texture '{raw_path}' must be a valid PNG file"));
+                    }
+                    Some(bytes)
+                } else {
+                    None
+                };
+                if base_color_png.is_some() && kw.get("color").is_none() && pos.get(1).is_none() {
+                    rgba[0] = 1.0;
+                    rgba[1] = 1.0;
+                    rgba[2] = 1.0;
+                }
                 let mat = crate::core::Material {
                     name: mname,
                     color: rgba,
@@ -832,6 +781,7 @@ impl<'a> Parser<'a> {
                     transmission: transmission.clamp(0.0, 1.0),
                     ior: ior.clamp(1.0, 3.0),
                     double_sided,
+                    base_color_png,
                     ..Default::default()
                 };
                 mesh.assign_material(mat, tag_filter);
@@ -1081,6 +1031,10 @@ impl<'a> Parser<'a> {
                 )
                 .map_err(|e| format!("{ctx}: {e}"))
             }
+            "wrap_shell" | "ffd" | "ellipsoid_recess" | "halfspace_profile" | "dyntopo"
+            | "shrinkwrap" | "sculpt" => {
+                self.apply_pipe_op_organic(mesh, op_name, pos, kw, &ctx, op_id)
+            }
             "deform" => {
                 let mode = kw
                     .get("mode")
@@ -1178,7 +1132,7 @@ impl<'a> Parser<'a> {
                             .map_err(|e| format!("{ctx}: {e}"))
                     }
                     "inflate" | "grab" | "pinch" | "flatten" | "crease" | "smooth" => {
-                        let sm = parse_sculpt_mode(mode, &ctx)?;
+                        let sm = super::pipe_organic::parse_sculpt_mode(mode, &ctx)?;
                         let center = kw
                             .get("at")
                             .or_else(|| kw.get("center"))
@@ -1345,6 +1299,68 @@ impl<'a> Parser<'a> {
                 }
             }
             "unwrap" | "uv" => {
+                let mode = kw
+                    .get("mode")
+                    .map(|v| v.as_str(&ctx))
+                    .transpose()?
+                    .unwrap_or("lscm")
+                    .to_ascii_lowercase();
+                if mode == "planar" {
+                    let axis = kw
+                        .get("axis")
+                        .map(|v| v.as_str(&ctx))
+                        .transpose()?
+                        .unwrap_or("-y")
+                        .to_ascii_lowercase();
+                    let only_front = kw
+                        .get("only_front")
+                        .or_else(|| kw.get("front_only"))
+                        .map(|v| v.as_bool(&ctx))
+                        .transpose()?
+                        .unwrap_or(false);
+                    let bb = mesh.aabb();
+                    let sz = bb.size();
+                    let sx = sz.x.max(1e-6);
+                    let sy = sz.y.max(1e-6);
+                    let sz_l = sz.z.max(1e-6);
+                    let view_dir = match axis.as_str() {
+                        "x" | "+x" => crate::math::Vec3::new(1.0, 0.0, 0.0),
+                        "-x" => crate::math::Vec3::new(-1.0, 0.0, 0.0),
+                        "y" | "+y" => crate::math::Vec3::new(0.0, 1.0, 0.0),
+                        "-y" => crate::math::Vec3::new(0.0, -1.0, 0.0),
+                        "z" | "+z" => crate::math::Vec3::new(0.0, 0.0, 1.0),
+                        "-z" => crate::math::Vec3::new(0.0, 0.0, -1.0),
+                        _ => {
+                            return Err(format!(
+                                "{ctx}: uv planar axis must be x, -x, y, -y, z, or -z"
+                            ))
+                        }
+                    };
+                    for fi in 0..mesh.faces.len() {
+                        let fnrm = mesh.face_normal(fi);
+                        let is_back = only_front && fnrm.dot(view_dir) <= 0.0;
+                        let verts = mesh.faces[fi].verts.clone();
+                        let mut uvs = Vec::with_capacity(verts.len());
+                        for vi in verts {
+                            if is_back {
+                                uvs.push([0.005, 0.005]);
+                                continue;
+                            }
+                            let p = mesh.verts[vi];
+                            let (u, v) = match axis.as_str() {
+                                "-y" => ((p.x - bb.min.x) / sx, (p.z - bb.min.z) / sz_l),
+                                "y" | "+y" => ((bb.max.x - p.x) / sx, (p.z - bb.min.z) / sz_l),
+                                "x" | "+x" => ((p.y - bb.min.y) / sy, (p.z - bb.min.z) / sz_l),
+                                "-x" => ((bb.max.y - p.y) / sy, (p.z - bb.min.z) / sz_l),
+                                "z" | "+z" => ((p.x - bb.min.x) / sx, (p.y - bb.min.y) / sy),
+                                _ => ((p.x - bb.min.x) / sx, (bb.max.y - p.y) / sy),
+                            };
+                            uvs.push([u.clamp(0.001, 0.999) as f32, v.clamp(0.001, 0.999) as f32]);
+                        }
+                        mesh.faces[fi].uvs = uvs;
+                    }
+                    return Ok(mesh);
+                }
                 let angle = kw
                     .get("angle")
                     .or_else(|| pos.first())
@@ -1693,117 +1709,6 @@ impl<'a> Parser<'a> {
                     .max(0.0) as u64;
                 crate::core::ops::subdivide_fractal(&mesh, &sel, iterations, noise, seed, op_id)
                     .map_err(|e| format!("{ctx}: {e}"))
-            }
-            "sculpt" => {
-                let mode_s = kw
-                    .get("mode")
-                    .or_else(|| pos.first())
-                    .ok_or(format!("{ctx}: missing sculpt mode"))?
-                    .as_str(&ctx)?;
-                let sm = parse_sculpt_mode(mode_s, &ctx)?;
-                let center = kw
-                    .get("at")
-                    .or_else(|| kw.get("center"))
-                    .or_else(|| pos.get(1))
-                    .map(|v| v.as_vec3(&ctx))
-                    .transpose()?
-                    .unwrap_or_else(|| mesh.aabb().center());
-                let radius = kw
-                    .get("radius")
-                    .or_else(|| kw.get("r"))
-                    .or_else(|| pos.get(2))
-                    .map(|v| v.as_num(&ctx))
-                    .transpose()?
-                    .unwrap_or_else(|| mesh.aabb().size().len() * 0.25);
-                let strength = kw
-                    .get("strength")
-                    .or_else(|| kw.get("factor"))
-                    .map(|v| v.as_num(&ctx))
-                    .transpose()?
-                    .unwrap_or(0.05);
-                let dir = kw
-                    .get("dir")
-                    .map(|v| v.as_vec3(&ctx))
-                    .transpose()?
-                    .unwrap_or(Vec3::ZERO);
-                let subdivs = whole_count(
-                    kw.get("subdivs")
-                        .map(|v| v.as_num(&ctx))
-                        .transpose()?
-                        .unwrap_or(0.0),
-                    &ctx,
-                )?;
-                let falloff = kw
-                    .get("falloff")
-                    .map(|v| v.as_str(&ctx).and_then(|s| parse_sculpt_falloff(s, &ctx)))
-                    .transpose()?
-                    .unwrap_or_default();
-                let cavity_automask = kw
-                    .get("cavity")
-                    .or_else(|| kw.get("cavity_automask"))
-                    .map(|v| v.as_num(&ctx))
-                    .transpose()?
-                    .unwrap_or(0.0);
-                let cavity_invert = kw
-                    .get("cavity_invert")
-                    .map(|v| v.as_bool(&ctx))
-                    .transpose()?
-                    .unwrap_or(false);
-                let boundary_deform = kw
-                    .get("boundary_deform")
-                    .map(|v| v.as_str(&ctx).and_then(|s| parse_boundary_deform(s, &ctx)))
-                    .transpose()?
-                    .unwrap_or_default();
-                let elastic_deform = kw
-                    .get("elastic_deform")
-                    .or_else(|| kw.get("elastic_type"))
-                    .map(|v| v.as_str(&ctx).and_then(|s| parse_elastic_deform(s, &ctx)))
-                    .transpose()?
-                    .unwrap_or_default();
-                let crease_pinch_factor = kw
-                    .get("pinch")
-                    .or_else(|| kw.get("crease_pinch_factor"))
-                    .map(|v| v.as_num(&ctx))
-                    .transpose()?
-                    .unwrap_or(0.0);
-                let mirror_x = kw
-                    .get("mirror_x")
-                    .map(|v| v.as_bool(&ctx))
-                    .transpose()?
-                    .unwrap_or(false);
-                let params = crate::core::deform::SculptParams {
-                    falloff,
-                    mask: None,
-                    restrict_seed: None,
-                    cavity_automask,
-                    cavity_invert,
-                    boundary_deform,
-                    elastic_deform,
-                    crease_pinch_factor,
-                    ..Default::default()
-                };
-                let first = crate::core::deform::deform_sculpt_ex(
-                    &mesh,
-                    sm,
-                    center,
-                    radius,
-                    strength,
-                    dir,
-                    subdivs,
-                    params.clone(),
-                    op_id,
-                )
-                .map_err(|e| format!("{ctx}: {e}"))?;
-                if mirror_x && center.x.abs() > 1e-6 {
-                    let m_center = Vec3::new(-center.x, center.y, center.z);
-                    let m_dir = Vec3::new(-dir.x, dir.y, dir.z);
-                    crate::core::deform::deform_sculpt_ex(
-                        &first, sm, m_center, radius, strength, m_dir, 0, params, op_id,
-                    )
-                    .map_err(|e| format!("{ctx}: {e}"))
-                } else {
-                    Ok(first)
-                }
             }
             "extract_face_set" => {
                 let ids = kw

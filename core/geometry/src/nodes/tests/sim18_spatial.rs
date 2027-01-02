@@ -996,6 +996,7 @@ fn geometry_materials_returns_material_list() {
         iridescence: 0.0,
         anisotropy: 0.0,
         mtoon: None,
+        base_color_png: None,
     });
     mesh.materials.push(crate::core::Material {
         name: "Blue".into(),
@@ -1015,6 +1016,7 @@ fn geometry_materials_returns_material_list() {
         iridescence: 0.0,
         anisotropy: 0.0,
         mtoon: None,
+        base_color_png: None,
     });
     let external: BTreeMap<String, PolyMesh> = [("ext".to_string(), mesh)].into_iter().collect();
     let g = graph(

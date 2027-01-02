@@ -152,7 +152,7 @@ impl Scene {
         Ok(mesh)
     }
 
-    fn resolve_import_path(&self, path_or_key: &str) -> Result<std::path::PathBuf, String> {
+    pub(crate) fn resolve_import_path(&self, path_or_key: &str) -> Result<std::path::PathBuf, String> {
         if !self.allow_fs_import {
             return Err(format!(
                 "filesystem import disabled in sandboxed mode; upload '{path_or_key}' in request assets"

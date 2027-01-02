@@ -219,23 +219,29 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     }
 
     if (ssao_str > 1e-4 && center_z < 0.995) {
+        var radii = array<i32, 3>(2, 5, 11);
+        var dz_max = array<f32, 3>(0.024, 0.062, 0.130);
+        var ring_w = array<f32, 3>(0.44, 0.36, 0.28);
         var occ = 0.0;
         for (var k = 0u; k < 8u; k = k + 1u) {
-            var horizon_h = 0.0;
-            for (var ring = 1; ring <= 2; ring = ring + 1) {
-                let sc = clamp(base_c + dirs[k] * (ring * 4 * s), vec2<i32>(0, 0), max_c);
+            var dir_occ = 0.0;
+            for (var r = 0u; r < 3u; r = r + 1u) {
+                let sc = clamp(base_c + dirs[k] * (radii[r] * s), vec2<i32>(0, 0), max_c);
                 let nz_q = textureLoad(normal_z_tex, sc, 0);
                 let dz = center_z - nz_q.w;
-                if (nz_q.w < 0.995 && dz > 0.0015 && dz < 0.075) {
+                let max_d = dz_max[r];
+                if (nz_q.w < 0.995 && dz > 0.0010 && dz < max_d) {
                     let qn = normalize(nz_q.xyz + vec3<f32>(1e-5));
                     let n_align = max(dot(view_n, qn), 0.0);
-                    let h_sample = (1.0 - n_align * 0.6) * smoothstep(0.075, 0.0015, dz);
-                    horizon_h = max(horizon_h, h_sample);
+                    let fall = smoothstep(max_d, 0.0010, dz);
+                    let elev = clamp(dz / (max_d * 0.45), 0.0, 1.0);
+                    let h_sample = (1.0 - n_align * 0.58) * fall * (0.35 + 0.65 * elev);
+                    dir_occ = dir_occ + h_sample * ring_w[r];
                 }
             }
-            occ = occ + horizon_h;
+            occ = occ + min(dir_occ, 1.0);
         }
-        let ao = clamp(1.0 - (occ / 8.0) * ssao_str * 1.45, 0.22, 1.0);
+        let ao = clamp(1.0 - (occ / 8.0) * ssao_str * 1.52, 0.20, 1.0);
         rgb = rgb * ao;
     }
 

@@ -421,29 +421,24 @@ mod tests {
     }
 
     #[test]
-    fn parametric_spec_connects_head_bust_builder_into_construction_ir() {
+    fn parametric_spec_connects_head_form_builder_into_construction_ir() {
         let ir = ConstructionIr {
             object_id: "parametric_bust".into(),
-            description: "Bust built via ParametricSpec JSON receiver".into(),
+            description: "Head form built via ParametricSpec JSON receiver".into(),
             components: vec![ComponentNode {
                 id: "bust".into(),
                 role: "bust".into(),
                 parent: None,
                 geometry: GeometryIntent::ParametricSpec {
-                    builder: "head_bust".into(),
+                    builder: "head_form".into(),
                     spec: serde_json::json!({
-                        "base": {
-                            "morphs": {
-                                "scale": 1.0,
-                                "male": 0.8,
-                                "jaw_width": 1.05,
-                                "subsurf": 0
-                            }
-                        },
-                        "include_eyes": true,
-                        "include_brows": true
+                        "height": 0.25,
+                        "width_ratio": 0.74,
+                        "depth_ratio": 0.80,
+                        "jaw_width": 0.76,
+                        "sub": 4
                     }),
-                    include_attachments: Some(true),
+                    include_attachments: None,
                 },
                 modifiers: vec![],
                 placement: SpatialRelation::default(),
@@ -453,7 +448,8 @@ mod tests {
             ..ConstructionIr::default()
         };
         let (res, _session) = plan_and_build(&ir).expect("plan_and_build ParametricSpec");
-        assert!(res.total_vertices > 4300, "expected bust vertices > 4300, got {}", res.total_vertices);
+        assert!(res.overall_passed, "head_form should be watertight and pass quality: {res:?}");
+        assert!(res.total_vertices > 1000, "expected head_form vertices > 1000, got {}", res.total_vertices);
         assert!(res.build_order.iter().any(|id| id == "bust"));
     }
 }

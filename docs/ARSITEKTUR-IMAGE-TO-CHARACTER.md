@@ -82,7 +82,7 @@ Satu gambar tidak memberi bagian belakang dan sering salah sedikit di proporsi. 
 | `hair_lock`, `garment_fit` | Sedang dites & di-build |
 | DINOv2-Base FP32 | Ada lokal |
 | anime-seg, Depth Anything V2 Small/Large, MediaPipe | Sedang diunduh |
-| `MeasureDoc` compiler + `ParametricSpec` (`head_bust`) | Selesai di `core/scene-core/src/construction/measure_doc.rs` & `grammar.rs` |
+| `MeasureDoc` compiler + `ParametricSpec` (`head_form`) | Selesai di `core/scene-core/src/construction/measure_doc.rs` & `grammar.rs` |
 | Persepsi (`measure_reference`) + Critic (`critique_render`) | Selesai di `core/llm-runtime/src/tool/perception/` (`measure_image.rs`, `critic.rs`, `head_params.rs`) |
 | Skrip uji ONNX kepala (`test_head_predictor.py`) | Dipindahkan ke `scripts/test_head_predictor.py` |
 

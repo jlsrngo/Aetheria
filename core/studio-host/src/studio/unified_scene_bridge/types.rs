@@ -256,6 +256,8 @@ pub struct UnifiedEditRequest {
     #[serde(default)]
     pub extract_face_set: Option<UnifiedExtractFaceSetInput>,
     pub modifier_stack: Option<geometry::modifiers::ModifierStack>,
+    #[serde(default)]
+    pub geo_node_graphs: Option<Vec<geometry::nodes::GeometryNodeGraph>>,
     pub stroke_fx: Option<UnifiedStrokeFxInput>,
     pub lipsync_rms_track: Option<Vec<(f32, f32)>>,
     pub lipsync_smile_bias: Option<f32>,
