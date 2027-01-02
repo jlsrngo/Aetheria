@@ -1,7 +1,7 @@
 {
   "version": 1,
   "tolerance_policy": "Confirmed baseline thresholds (0.08 across aspect_ratio, slice_width, landmark; confirmed by Julio on 2027-01-02)",
-  "real_photo_status": "0, menunggu gambar dari Julio",
+  "real_photo_status": "1 real multi-view turnaround reference provided by Julio on 2027-01-02 (chibi_explorer_turnaround: Front + Side)",
   "engine_rendered_cases": [
     {
       "id": "head_front_dark",
@@ -298,5 +298,57 @@
       }
     }
   ],
-  "real_photo_cases": []
+  "real_photo_cases": [
+    {
+      "id": "chibi_explorer_turnaround",
+      "shape": "stylized_explorer_character",
+      "category": "stylized_character_turnaround",
+      "condition": "front_and_side_orthographic_white_bg_turnaround",
+      "image": "real/chibi_explorer_front.png",
+      "side_image": "real/chibi_explorer_side.png",
+      "ground_truth_source": "independent orthographic pixel-ruler measurement on Julio's 2027-01-02 turnaround sheet (Front x=0..366, Side x=737..943)",
+      "ground_truth": {
+        "reference_height_m": 1.2,
+        "aspect_ratio": 0.6842,
+        "depth_ratio": 0.3966,
+        "slice_widths": [
+          {
+            "z_frac": 0.25,
+            "width_ratio": 0.3966
+          },
+          {
+            "z_frac": 0.5,
+            "width_ratio": 0.2538
+          },
+          {
+            "z_frac": 0.75,
+            "width_ratio": 0.3195
+          }
+        ],
+        "landmarks": {
+          "bottom": [
+            0.5,
+            0.0
+          ],
+          "mid_l": [
+            0.3242,
+            0.5
+          ],
+          "mid_r": [
+            0.6923,
+            0.5
+          ],
+          "top": [
+            0.5,
+            1.0
+          ]
+        }
+      },
+      "tolerance": {
+        "aspect_ratio": 0.08,
+        "slice_width": 0.08,
+        "landmark": 0.08
+      }
+    }
+  ]
 }
