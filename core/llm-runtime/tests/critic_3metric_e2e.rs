@@ -5,6 +5,7 @@ use render_gpu::camera::Camera3D;
 use render_gpu::render_settings::NprV3Settings;
 use render_gpu::renderer::RigRenderer;
 use scene_core::construction::ConstructionIr;
+use scene_core::style_pack::FaceLook;
 use scene_core::unified_scene::UnifiedScene;
 use serde_json::{json, Value};
 use std::path::PathBuf;
@@ -97,12 +98,30 @@ async fn render_and_critique_ir_from_env() {
         .as_object_mut()
         .and_then(|m| m.remove("nprV3"))
         .map(|v| serde_json::from_value(v).expect("parse nprV3 settings"));
+    let face_look_opt: Option<FaceLook> = doc
+        .as_object_mut()
+        .and_then(|m| m.remove("faceLook"))
+        .map(|v| serde_json::from_value(v).expect("parse faceLook"));
+    let mat_doc_opt: Option<Value> = doc
+        .as_object_mut()
+        .and_then(|m| m.remove("materialDoc"));
 
     let ir: ConstructionIr = serde_json::from_value(doc).expect("parse ConstructionIr");
     let mut scene = UnifiedScene::from_construction_ir(&ir).expect("build UnifiedScene");
     if let Some(npr) = npr_opt {
         scene.set_lookdev_settings(npr);
     }
+    if let Some(fl) = face_look_opt {
+        fl.validate().expect("valid faceLook");
+        scene.face_look = Some(fl);
+    }
+    let mut baked_count = 0usize;
+    if let Some(mat_doc) = mat_doc_opt {
+        let mat_json = serde_json::to_string(&mat_doc).expect("serialize materialDoc");
+        scene.set_material_doc(&mat_json).expect("set materialDoc");
+        baked_count = scene.bake_materials().expect("bake materials");
+    }
+    println!("MATERIAL_BAKE | baked_parts={baked_count}");
 
     let mut min_z = f64::INFINITY;
     let mut max_z = f64::NEG_INFINITY;
