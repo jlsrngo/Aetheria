@@ -1,0 +1,302 @@
+{
+  "version": 1,
+  "tolerance_policy": "Provisional un-tuned reporting tolerances (final gate thresholds to be set by Julio)",
+  "real_photo_status": "0, menunggu gambar dari Julio",
+  "engine_rendered_cases": [
+    {
+      "id": "head_front_dark",
+      "shape": "head_form",
+      "category": "organic",
+      "condition": "front_level_dark_bg_key_left",
+      "image": "renders/head_front_dark.png",
+      "ground_truth_source": "geometry::measure on 3D PolyMesh (not image pixels)",
+      "ground_truth": {
+        "reference_height_m": 0.2368,
+        "aspect_ratio": 0.7576,
+        "slice_widths": [
+          {
+            "z_frac": 0.25,
+            "width_ratio": 0.6598
+          },
+          {
+            "z_frac": 0.5,
+            "width_ratio": 0.7516
+          },
+          {
+            "z_frac": 0.75,
+            "width_ratio": 0.6619
+          }
+        ],
+        "landmarks": {
+          "bottom": [
+            0.5,
+            0.0
+          ],
+          "mid_l": [
+            0.004,
+            0.5
+          ],
+          "mid_r": [
+            0.996,
+            0.5
+          ],
+          "top": [
+            0.5,
+            1.0
+          ]
+        }
+      },
+      "tolerance": {
+        "aspect_ratio": 0.08,
+        "slice_width": 0.08,
+        "landmark": 0.08
+      }
+    },
+    {
+      "id": "head_3q_light",
+      "shape": "head_form",
+      "category": "organic",
+      "condition": "three_quarter_light_bg_rim_right",
+      "image": "renders/head_3q_light.png",
+      "ground_truth_source": "geometry::measure on 3D PolyMesh (not image pixels)",
+      "ground_truth": {
+        "reference_height_m": 0.2368,
+        "aspect_ratio": 0.7576,
+        "slice_widths": [
+          {
+            "z_frac": 0.25,
+            "width_ratio": 0.6598
+          },
+          {
+            "z_frac": 0.5,
+            "width_ratio": 0.7516
+          },
+          {
+            "z_frac": 0.75,
+            "width_ratio": 0.6619
+          }
+        ],
+        "landmarks": {
+          "bottom": [
+            0.5,
+            0.0
+          ],
+          "mid_l": [
+            0.004,
+            0.5
+          ],
+          "mid_r": [
+            0.996,
+            0.5
+          ],
+          "top": [
+            0.5,
+            1.0
+          ]
+        }
+      },
+      "tolerance": {
+        "aspect_ratio": 0.08,
+        "slice_width": 0.08,
+        "landmark": 0.08
+      }
+    },
+    {
+      "id": "vessel_front_dark",
+      "shape": "tapered_vessel",
+      "category": "non_organic_loft",
+      "condition": "front_level_navy_bg_top_key",
+      "image": "renders/vessel_front_dark.png",
+      "ground_truth_source": "geometry::measure on 3D PolyMesh (not image pixels)",
+      "ground_truth": {
+        "reference_height_m": 1.0,
+        "aspect_ratio": 0.6,
+        "slice_widths": [
+          {
+            "z_frac": 0.25,
+            "width_ratio": 0.44
+          },
+          {
+            "z_frac": 0.5,
+            "width_ratio": 0.6
+          },
+          {
+            "z_frac": 0.75,
+            "width_ratio": 0.4
+          }
+        ],
+        "landmarks": {
+          "bottom": [
+            0.5,
+            0.0
+          ],
+          "mid_l": [
+            0.0,
+            0.5
+          ],
+          "mid_r": [
+            1.0,
+            0.5
+          ],
+          "top": [
+            0.5,
+            1.0
+          ]
+        }
+      },
+      "tolerance": {
+        "aspect_ratio": 0.08,
+        "slice_width": 0.08,
+        "landmark": 0.08
+      }
+    },
+    {
+      "id": "vessel_elev_warm",
+      "shape": "tapered_vessel",
+      "category": "non_organic_loft",
+      "condition": "elevated_warm_bg_side_raking",
+      "image": "renders/vessel_elev_warm.png",
+      "ground_truth_source": "geometry::measure on 3D PolyMesh (not image pixels)",
+      "ground_truth": {
+        "reference_height_m": 1.0,
+        "aspect_ratio": 0.6,
+        "slice_widths": [
+          {
+            "z_frac": 0.25,
+            "width_ratio": 0.44
+          },
+          {
+            "z_frac": 0.5,
+            "width_ratio": 0.6
+          },
+          {
+            "z_frac": 0.75,
+            "width_ratio": 0.4
+          }
+        ],
+        "landmarks": {
+          "bottom": [
+            0.5,
+            0.0
+          ],
+          "mid_l": [
+            0.0,
+            0.5
+          ],
+          "mid_r": [
+            1.0,
+            0.5
+          ],
+          "top": [
+            0.5,
+            1.0
+          ]
+        }
+      },
+      "tolerance": {
+        "aspect_ratio": 0.08,
+        "slice_width": 0.08,
+        "landmark": 0.08
+      }
+    },
+    {
+      "id": "pylon_front_neutral",
+      "shape": "stepped_pylon",
+      "category": "non_organic_cad",
+      "condition": "front_level_neutral_bg_left_key",
+      "image": "renders/pylon_front_neutral.png",
+      "ground_truth_source": "geometry::measure on 3D PolyMesh (not image pixels)",
+      "ground_truth": {
+        "reference_height_m": 1.0,
+        "aspect_ratio": 0.6,
+        "slice_widths": [
+          {
+            "z_frac": 0.25,
+            "width_ratio": 0.6
+          },
+          {
+            "z_frac": 0.5,
+            "width_ratio": 0.26
+          },
+          {
+            "z_frac": 0.75,
+            "width_ratio": 0.48
+          }
+        ],
+        "landmarks": {
+          "bottom": [
+            0.5,
+            0.0
+          ],
+          "mid_l": [
+            0.2833,
+            0.5
+          ],
+          "mid_r": [
+            0.7167,
+            0.5
+          ],
+          "top": [
+            0.5,
+            1.0
+          ]
+        }
+      },
+      "tolerance": {
+        "aspect_ratio": 0.08,
+        "slice_width": 0.08,
+        "landmark": 0.08
+      }
+    },
+    {
+      "id": "pylon_3q_bright",
+      "shape": "stepped_pylon",
+      "category": "non_organic_cad",
+      "condition": "elevated_3q_bright_bg_low_fill",
+      "image": "renders/pylon_3q_bright.png",
+      "ground_truth_source": "geometry::measure on 3D PolyMesh (not image pixels)",
+      "ground_truth": {
+        "reference_height_m": 1.0,
+        "aspect_ratio": 0.6,
+        "slice_widths": [
+          {
+            "z_frac": 0.25,
+            "width_ratio": 0.6
+          },
+          {
+            "z_frac": 0.5,
+            "width_ratio": 0.26
+          },
+          {
+            "z_frac": 0.75,
+            "width_ratio": 0.48
+          }
+        ],
+        "landmarks": {
+          "bottom": [
+            0.5,
+            0.0
+          ],
+          "mid_l": [
+            0.2833,
+            0.5
+          ],
+          "mid_r": [
+            0.7167,
+            0.5
+          ],
+          "top": [
+            0.5,
+            1.0
+          ]
+        }
+      },
+      "tolerance": {
+        "aspect_ratio": 0.08,
+        "slice_width": 0.08,
+        "landmark": 0.08
+      }
+    }
+  ],
+  "real_photo_cases": []
+}
