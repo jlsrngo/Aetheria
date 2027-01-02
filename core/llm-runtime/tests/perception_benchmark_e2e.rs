@@ -25,6 +25,8 @@ struct BenchSliceGt {
 struct BenchGroundTruth {
     reference_height_m: f64,
     aspect_ratio: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    depth_ratio: Option<f64>,
     slice_widths: Vec<BenchSliceGt>,
     landmarks: BTreeMap<String, [f64; 2]>,
 }
@@ -43,6 +45,8 @@ struct BenchCase {
     category: String,
     condition: String,
     image: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    side_image: Option<String>,
     ground_truth_source: String,
     ground_truth: BenchGroundTruth,
     tolerance: BenchTolerances,
@@ -234,6 +238,7 @@ fn compute_mesh_ground_truth(ir: &ConstructionIr) -> BenchGroundTruth {
     BenchGroundTruth {
         reference_height_m: r4(height),
         aspect_ratio,
+        depth_ratio: None,
         slice_widths,
         landmarks,
     }
@@ -302,6 +307,24 @@ fn perception_benchmark_manifest_loads_and_validates_schema() {
         shapes
     );
     assert!(has_non_organic, "expected at least one non-organic shape");
+    for c in &manifest.real_photo_cases {
+        let img_abs = repo_root().join("benchmarks/perception").join(&c.image);
+        assert!(
+            img_abs.is_file(),
+            "real_photo_cases image missing: {}",
+            img_abs.display()
+        );
+        if let Some(side) = &c.side_image {
+            let side_abs = repo_root().join("benchmarks/perception").join(side);
+            assert!(
+                side_abs.is_file(),
+                "real_photo_cases side_image missing: {}",
+                side_abs.display()
+            );
+        }
+        assert!(!c.ground_truth.slice_widths.is_empty());
+        assert!(c.ground_truth.aspect_ratio > 0.0);
+    }
 }
 
 #[test]
@@ -421,6 +444,7 @@ fn generate_perception_benchmark_dataset() {
             category: category.to_string(),
             condition: condition.to_string(),
             image: rel_img,
+            side_image: None,
             ground_truth_source: "geometry::measure on 3D PolyMesh (not image pixels)".into(),
             ground_truth: gt.clone(),
             tolerance: default_tol.clone(),
@@ -477,16 +501,16 @@ async fn run_perception_benchmark_and_critic_loop() {
 
     for c in &all_cases {
         let fracs: Vec<f64> = c.ground_truth.slice_widths.iter().map(|s| s.z_frac).collect();
-        let res = execute_rig_studio(
-            &ws,
-            &json!({
-                "action": "measure_reference",
-                "inputPath": c.image,
-                "referenceHeightM": c.ground_truth.reference_height_m,
-                "sliceFracs": fracs
-            }),
-        )
-        .await;
+        let mut req = json!({
+            "action": "measure_reference",
+            "inputPath": c.image,
+            "referenceHeightM": c.ground_truth.reference_height_m,
+            "sliceFracs": fracs
+        });
+        if let Some(side) = &c.side_image {
+            req["sideImagePath"] = json!(side);
+        }
+        let res = execute_rig_studio(&ws, &req).await;
         assert_eq!(res["ok"], true, "measure_reference failed on {}: {res:?}", c.id);
         cases_run += 1;
 
@@ -507,6 +531,25 @@ async fn run_perception_benchmark_and_critic_loop() {
             c.tolerance.aspect_ratio,
             if ar_ok { "PASS" } else { "FAIL" }
         );
+
+        if let Some(gt_dr) = c.ground_truth.depth_ratio {
+            let m_dr = doc["depthRatio"].as_f64().unwrap_or(0.0);
+            let dr_err = m_dr - gt_dr;
+            let dr_ok = dr_err.abs() <= c.tolerance.aspect_ratio;
+            total_checks += 1;
+            if dr_ok {
+                passed_checks += 1;
+            }
+            println!(
+                "| {} | depth_ratio | {:.4} | {:.4} | {:+.4} | {:.2} | {} |",
+                c.id,
+                m_dr,
+                gt_dr,
+                dr_err,
+                c.tolerance.aspect_ratio,
+                if dr_ok { "PASS" } else { "FAIL" }
+            );
+        }
 
         let m_slices = doc["sliceWidths"].as_array().cloned().unwrap_or_default();
         for gt_s in &c.ground_truth.slice_widths {
@@ -768,3 +811,113 @@ async fn run_perception_benchmark_and_critic_loop() {
 
     let _ = std::fs::remove_dir_all(&tmp);
 }
+
+#[tokio::test]
+#[ignore]
+async fn render_construction_ir_json_from_env() {
+    let ir_path = std::env::var("AETHERIA_IR_JSON").expect("set AETHERIA_IR_JSON");
+    let out_dir = PathBuf::from(std::env::var("AETHERIA_OUT_DIR").expect("set AETHERIA_OUT_DIR"));
+    std::fs::create_dir_all(&out_dir).expect("create out_dir");
+
+    let raw = std::fs::read_to_string(&ir_path).expect("read IR json");
+    let ir: ConstructionIr = serde_json::from_str(&raw).expect("parse ConstructionIr json");
+    let scene = UnifiedScene::from_construction_ir(&ir).expect("build UnifiedScene from IR");
+
+    let mut min_z = f64::INFINITY;
+    let mut max_z = f64::NEG_INFINITY;
+    let mut total_verts = 0usize;
+    let mut total_faces = 0usize;
+    for name in scene.session.part_names() {
+        if let Ok(poly) = scene.session.get_poly_part(&name) {
+            total_verts += poly.verts.len();
+            total_faces += poly.faces.len();
+            let bb = poly.aabb();
+            min_z = min_z.min(bb.min.z);
+            max_z = max_z.max(bb.max.z);
+        }
+    }
+    let height = (max_z - min_z).max(0.1) as f32;
+    let mid_y = ((min_z + max_z) * 0.5) as f32;
+    let dist = height * 1.72;
+    println!(
+        "IR_BUILD_SUMMARY | parts={} verts={} faces={} z=[{:.3},{:.3}] height={:.3}",
+        scene.session.part_names().len(),
+        total_verts,
+        total_faces,
+        min_z,
+        max_z,
+        height
+    );
+
+    let mut renderer = RigRenderer::new().expect("headless RigRenderer");
+    let bg = [0.97_f32, 0.975, 0.985, 1.0];
+    let views = [
+        (
+            "front",
+            Vec3::new(0.0, mid_y, dist),
+            Vec3::new(0.0, mid_y, 0.0),
+            Vec3::new(0.35, 0.65, 0.72),
+        ),
+        (
+            "back",
+            Vec3::new(0.0, mid_y, -dist),
+            Vec3::new(0.0, mid_y, 0.0),
+            Vec3::new(-0.35, 0.65, -0.72),
+        ),
+        (
+            "side",
+            Vec3::new(dist, mid_y, 0.0),
+            Vec3::new(0.0, mid_y, 0.0),
+            Vec3::new(0.65, 0.65, 0.45),
+        ),
+        (
+            "three_quarter",
+            Vec3::new(dist * 0.56, mid_y + height * 0.14, dist * 0.84),
+            Vec3::new(0.0, mid_y, 0.0),
+            Vec3::new(0.45, 0.72, 0.65),
+        ),
+    ];
+
+    for (label, eye, target, light) in views {
+        let cam = Camera3D {
+            eye,
+            target,
+            ..Camera3D::default()
+        };
+        let (_, rgba) = scene
+            .render_frame_rgba(&mut renderer, 640, 640, &cam, 0.0, bg, light.normalize())
+            .expect("render view");
+        let img: RgbaImage = ImageBuffer::from_raw(640, 640, rgba).expect("rgba image");
+        img.save(out_dir.join(format!("{label}.png")))
+            .expect("save view png");
+    }
+
+    let ws = out_dir.to_string_lossy().to_string();
+    for (env_key, render_file, tag) in [
+        ("AETHERIA_REF_FRONT", "front.png", "FRONT"),
+        ("AETHERIA_REF_SIDE", "side.png", "SIDE"),
+    ] {
+        if let Ok(ref_src) = std::env::var(env_key) {
+            let ref_copy = format!("ref_{}.png", tag.to_ascii_lowercase());
+            std::fs::copy(&ref_src, out_dir.join(&ref_copy)).expect("copy ref image");
+            let crit = execute_rig_studio(
+                &ws,
+                &json!({
+                    "action": "critique_render",
+                    "referencePath": ref_copy,
+                    "renderPath": render_file
+                }),
+            )
+            .await;
+            println!(
+                "CRITIC_{tag} | iou={:.3} aspect_d={:+.3} max_slice_err={:.3} passed={} slices={}",
+                crit["critic"]["silhouetteIoU"].as_f64().unwrap_or(0.0),
+                crit["critic"]["aspectDelta"].as_f64().unwrap_or(0.0),
+                crit["critic"]["maxSliceError"].as_f64().unwrap_or(0.0),
+                crit["critic"]["passed"],
+                crit["critic"]["sliceDeltas"]
+            );
+        }
+    }
+}
+
