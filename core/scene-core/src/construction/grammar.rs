@@ -425,7 +425,48 @@ fn validate_geometry_intent(intent: &GeometryIntent, ctx: &str) -> Result<(), St
             }
             Ok(())
         }
+        GeometryIntent::TwoViewContourLoft {
+            slices,
+            z_min,
+            z_max,
+            ..
+        } => {
+            check_finite(*z_min, &format!("{ctx}.z_min"))?;
+            check_finite(*z_max, &format!("{ctx}.z_max"))?;
+            if *z_max <= *z_min + 1e-6 {
+                return Err(format!("[CHECK] {ctx}: z_max must exceed z_min"));
+            }
+            validate_contour_slices(slices, ctx)
+        }
     }
+}
+
+fn validate_contour_slices(
+    slices: &[geometry::core::contour_fit::ContourSlice2View],
+    ctx: &str,
+) -> Result<(), String> {
+    if slices.len() < 2 {
+        return Err(format!("[CHECK] {ctx}: requires >= 2 contour slices"));
+    }
+    for (i, s) in slices.iter().enumerate() {
+        check_finite(s.t, &format!("{ctx}.slices[{i}].t"))?;
+        check_finite(s.x_min, &format!("{ctx}.slices[{i}].x_min"))?;
+        check_finite(s.x_max, &format!("{ctx}.slices[{i}].x_max"))?;
+        check_finite(s.y_min, &format!("{ctx}.slices[{i}].y_min"))?;
+        check_finite(s.y_max, &format!("{ctx}.slices[{i}].y_max"))?;
+        if s.t < 0.0 || s.t > 1.0 {
+            return Err(format!(
+                "[CHECK] {ctx}.slices[{i}].t={} out of [0, 1]",
+                s.t
+            ));
+        }
+        if s.x_max <= s.x_min + 1e-6 || s.y_max <= s.y_min + 1e-6 {
+            return Err(format!(
+                "[CHECK] {ctx}.slices[{i}]: x_max must exceed x_min and y_max must exceed y_min"
+            ));
+        }
+    }
+    Ok(())
 }
 
 fn validate_modifier_op(op: &ModifierOp, ctx: &str) -> Result<(), String> {
@@ -464,6 +505,50 @@ fn validate_modifier_op(op: &ModifierOp, ctx: &str) -> Result<(), String> {
             if let Some(p) = at {
                 for &c in p {
                     check_finite(c, &format!("{ctx}.pivot.at"))?;
+                }
+            }
+            Ok(())
+        }
+        ModifierOp::ContourFit {
+            slices,
+            strength,
+            preserve_sharp_deg,
+            ..
+        } => {
+            validate_contour_slices(slices, &format!("{ctx}.contourFit"))?;
+            if let Some(st) = strength {
+                check_finite(*st, &format!("{ctx}.contourFit.strength"))?;
+                if *st < 0.0 || *st > 1.0 {
+                    return Err(format!(
+                        "[CHECK] {ctx}.contourFit.strength must be in [0, 1]"
+                    ));
+                }
+            }
+            if let Some(deg) = preserve_sharp_deg {
+                check_finite(*deg, &format!("{ctx}.contourFit.preserve_sharp_deg"))?;
+                if *deg < 5.0 || *deg > 175.0 {
+                    return Err(format!(
+                        "[CHECK] {ctx}.contourFit.preserve_sharp_deg must be in [5, 175]"
+                    ));
+                }
+            }
+            Ok(())
+        }
+        ModifierOp::SharpFair {
+            iterations,
+            crease_deg,
+        } => {
+            if *iterations > 32 {
+                return Err(format!(
+                    "[CHECK] {ctx}.sharpFair.iterations must be <= 32"
+                ));
+            }
+            if let Some(deg) = crease_deg {
+                check_finite(*deg, &format!("{ctx}.sharpFair.crease_deg"))?;
+                if *deg < 5.0 || *deg > 175.0 {
+                    return Err(format!(
+                        "[CHECK] {ctx}.sharpFair.crease_deg must be in [5, 175]"
+                    ));
                 }
             }
             Ok(())
@@ -936,6 +1021,9 @@ pub fn emit_geometry_expr(intent: &GeometryIntent) -> String {
         GeometryIntent::StrokeFx { .. } => "# direct:geometry::stroke_fx::stroke_to_polymesh".to_string(),
         GeometryIntent::SlashArc { .. } => "# direct:geometry::stroke_fx::generate_slash_arc_mesh".to_string(),
         GeometryIntent::ParametricSpec { builder, .. } => format!("# direct:parametric_spec:{builder}"),
+        GeometryIntent::TwoViewContourLoft { .. } => {
+            "# direct:geometry::core::contour_fit::build_two_view_contour_loft".to_string()
+        }
     }
 }
 
@@ -1100,12 +1188,33 @@ pub fn materialize_direct_geometry_intent(
             )?;
             Ok(Some(mesh))
         }
+        GeometryIntent::TwoViewContourLoft {
+            slices,
+            z_min,
+            z_max,
+            segments,
+        } => {
+            let mesh = geometry::core::contour_fit::build_two_view_contour_loft(
+                slices,
+                *z_min,
+                *z_max,
+                segments.unwrap_or(28),
+                op_id,
+            )?;
+            Ok(Some(mesh))
+        }
         _ => Ok(None),
     }
 }
 
 pub fn emit_modifier_stage_opt(op: &ModifierOp) -> Option<String> {
-    if matches!(op, ModifierOp::Condition { .. } | ModifierOp::Stack { .. }) {
+    if matches!(
+        op,
+        ModifierOp::Condition { .. }
+            | ModifierOp::Stack { .. }
+            | ModifierOp::ContourFit { .. }
+            | ModifierOp::SharpFair { .. }
+    ) {
         return None;
     }
     Some(emit_modifier_stage(op))
@@ -1279,7 +1388,10 @@ pub fn emit_modifier_stage(op: &ModifierOp) -> String {
             )
         }
         ModifierOp::FlatNormals => "flat()".to_string(),
-        ModifierOp::Condition { .. } | ModifierOp::Stack { .. } => "repair()".to_string(),
+        ModifierOp::Condition { .. }
+        | ModifierOp::Stack { .. }
+        | ModifierOp::ContourFit { .. }
+        | ModifierOp::SharpFair { .. } => "repair()".to_string(),
         ModifierOp::Mirror { axis, merge } => {
             let u = if *merge { 1 } else { 0 };
             format!("mirror(\"{axis}\", union={u})")

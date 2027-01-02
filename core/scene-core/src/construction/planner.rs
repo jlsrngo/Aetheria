@@ -52,6 +52,50 @@ fn part_bbox(mesh: &PolyMesh) -> ([f64; 3], [f64; 3]) {
     ([bb.min.x, bb.min.y, bb.min.z], [bb.max.x, bb.max.y, bb.max.z])
 }
 
+enum PostShapeOp {
+    ContourFit {
+        slices: Vec<geometry::core::contour_fit::ContourSlice2View>,
+        params: geometry::core::contour_fit::ContourFitParams,
+    },
+    SharpFair {
+        iterations: usize,
+        crease_deg: f64,
+    },
+}
+
+fn collect_post_shape_op(m: &ModifierOp, out: &mut Vec<PostShapeOp>) -> bool {
+    match m {
+        ModifierOp::ContourFit {
+            slices,
+            strength,
+            smooth_iters,
+            preserve_sharp_deg,
+        } => {
+            let defaults = geometry::core::contour_fit::ContourFitParams::default();
+            out.push(PostShapeOp::ContourFit {
+                slices: slices.clone(),
+                params: geometry::core::contour_fit::ContourFitParams {
+                    strength: strength.unwrap_or(defaults.strength),
+                    smooth_iters: smooth_iters.unwrap_or(defaults.smooth_iters),
+                    preserve_sharp_deg: preserve_sharp_deg.unwrap_or(defaults.preserve_sharp_deg),
+                },
+            });
+            true
+        }
+        ModifierOp::SharpFair {
+            iterations,
+            crease_deg,
+        } => {
+            out.push(PostShapeOp::SharpFair {
+                iterations: *iterations,
+                crease_deg: crease_deg.unwrap_or(36.0),
+            });
+            true
+        }
+        _ => false,
+    }
+}
+
 pub fn plan_and_build_session(
     ir: &ConstructionIr,
 ) -> Result<(ConstructionBuildResult, FormaSession), String> {
@@ -80,6 +124,7 @@ pub fn plan_and_build_session(
         let mut flush_evaluated = false;
         let mut flush_post_stages: Vec<String> = Vec::new();
         let mut pending_conditions: Vec<ConditioningStage> = Vec::new();
+        let mut pending_post_shapes: Vec<PostShapeOp> = Vec::new();
         let mut direct_materialized = false;
 
         match &comp.placement {
@@ -89,6 +134,8 @@ pub fn plan_and_build_session(
                 for m in &comp.modifiers {
                     if let ModifierOp::Condition { stage } = m {
                         pending_conditions.push(*stage);
+                    } else {
+                        let _ = collect_post_shape_op(m, &mut pending_post_shapes);
                     }
                 }
             }
@@ -104,6 +151,7 @@ pub fn plan_and_build_session(
                 for m in &comp.modifiers {
                     if let ModifierOp::Condition { stage } = m {
                         pending_conditions.push(*stage);
+                    } else if collect_post_shape_op(m, &mut pending_post_shapes) {
                     } else if let Some(s) = emit_modifier_stage_opt(m) {
                         stages.push(s);
                     }
@@ -269,6 +317,36 @@ pub fn plan_and_build_session(
                     )
                 })?;
         }
+        if !pending_post_shapes.is_empty() {
+            let mut poly: PolyMesh = (**session
+                .scene
+                .get_part(&comp.id)
+                .map_err(|e| format!("[CHECK] post-shape part '{}' missing: {e}", comp.id))?)
+            .clone();
+            for op in pending_post_shapes {
+                match op {
+                    PostShapeOp::ContourFit { slices, params } => {
+                        geometry::core::contour_fit::fit_mesh_to_two_view_contours(
+                            &mut poly, &slices, &params,
+                        )
+                        .map_err(|e| {
+                            format!("[CHECK] component '{}' contourFit failed: {e}", comp.id)
+                        })?;
+                    }
+                    PostShapeOp::SharpFair {
+                        iterations,
+                        crease_deg,
+                    } => {
+                        geometry::core::contour_fit::sharp_preserving_taubin_fair(
+                            &mut poly,
+                            iterations.min(32),
+                            crease_deg,
+                        );
+                    }
+                }
+            }
+            session.set_poly_part(&comp.id, poly)?;
+        }
         if !pending_conditions.is_empty() {
             let mut rev = 1u64;
             for (ci, stage) in pending_conditions.into_iter().enumerate() {
@@ -375,4 +453,97 @@ pub fn plan_and_build(
 ) -> Result<(ConstructionBuildResult, FormaSceneSession), String> {
     let (res, sess) = plan_and_build_session(ir)?;
     Ok((res, FormaSceneSession::from_forma_session(sess)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::universal_construction::ir::{
+        ComponentNode, GeometryIntent, PrimitiveKind, SpatialRelation,
+    };
+    use geometry::core::contour_fit::ContourSlice2View;
+
+    #[test]
+    fn two_view_contour_loft_and_modifiers_build_asymmetric_shapes() {
+        let slices = vec![
+            ContourSlice2View {
+                t: 0.0,
+                x_min: -0.10,
+                x_max: 0.14,
+                y_min: -0.12,
+                y_max: 0.10,
+            },
+            ContourSlice2View {
+                t: 0.5,
+                x_min: -0.18,
+                x_max: 0.22,
+                y_min: -0.20,
+                y_max: 0.14,
+            },
+            ContourSlice2View {
+                t: 1.0,
+                x_min: -0.06,
+                x_max: 0.10,
+                y_min: -0.08,
+                y_max: 0.06,
+            },
+        ];
+        let ir = ConstructionIr {
+            object_id: "contour_fit_test_obj".into(),
+            components: vec![
+                ComponentNode {
+                    id: "lofted_shell".into(),
+                    role: "primary".into(),
+                    parent: None,
+                    geometry: GeometryIntent::TwoViewContourLoft {
+                        slices: slices.clone(),
+                        z_min: 0.0,
+                        z_max: 0.6,
+                        segments: Some(24),
+                    },
+                    modifiers: vec![ModifierOp::SharpFair {
+                        iterations: 2,
+                        crease_deg: Some(36.0),
+                    }],
+                    placement: SpatialRelation::Absolute {
+                        position: [0.0, 0.0, 0.0],
+                    },
+                    material: None,
+                    rig_group: None,
+                },
+                ComponentNode {
+                    id: "fitted_vessel".into(),
+                    role: "secondary".into(),
+                    parent: None,
+                    geometry: GeometryIntent::Primitive {
+                        primitive: PrimitiveKind::Sphere,
+                        dims: [0.2, 0.2, 0.4],
+                        segments: Some(24),
+                    },
+                    modifiers: vec![ModifierOp::ContourFit {
+                        slices,
+                        strength: Some(1.0),
+                        smooth_iters: Some(2),
+                        preserve_sharp_deg: Some(36.0),
+                    }],
+                    placement: SpatialRelation::Absolute {
+                        position: [0.0, 0.0, 0.0],
+                    },
+                    material: None,
+                    rig_group: None,
+                },
+            ],
+            ..Default::default()
+        };
+        let (res, sess) = plan_and_build_session(&ir).expect("plan_and_build_session");
+        assert!(res.all_parts_passed, "all parts must pass quality checks");
+        let loft = sess.scene.get_part("lofted_shell").expect("lofted_shell");
+        let lbb = loft.aabb();
+        assert!(lbb.max.x > 0.17 && lbb.min.x < -0.14);
+        assert!(lbb.min.y < -0.16 && lbb.max.y > 0.10);
+        let fitted = sess.scene.get_part("fitted_vessel").expect("fitted_vessel");
+        let fbb = fitted.aabb();
+        assert!(fbb.max.x > 0.17 && fbb.min.x < -0.14);
+        assert!(fbb.min.y < -0.16 && fbb.max.y > 0.10);
+    }
 }

@@ -1,4 +1,5 @@
 
+pub mod contour_fit;
 pub mod curves;
 pub mod deform;
 pub mod dyntopo;
