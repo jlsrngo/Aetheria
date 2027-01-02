@@ -61,6 +61,25 @@ pub struct ParametricMaterialDefaults {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct FormaDerivedVar {
+    pub name: String,
+    pub expr: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FormaPipeRecipe {
+    #[serde(default = "default_part_id")]
+    pub output_part: String,
+    #[serde(default)]
+    pub defaults: BTreeMap<String, f64>,
+    #[serde(default)]
+    pub derived_vars: Vec<FormaDerivedVar>,
+    pub script_lines: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ParametricBuilderMap {
     pub id: String,
     #[serde(default)]
@@ -79,6 +98,8 @@ pub struct ParametricBuilderMap {
     pub default_part_id: String,
     #[serde(default)]
     pub default_material: Option<ParametricMaterialDefaults>,
+    #[serde(default)]
+    pub forma_pipe_recipe: Option<FormaPipeRecipe>,
 }
 
 impl ParametricBuilderMap {
@@ -308,6 +329,218 @@ pub fn build_parametric_ir_from_measure(
     Ok(ir)
 }
 
+struct ExprParser<'a> {
+    bytes: &'a [u8],
+    pos: usize,
+    vars: &'a BTreeMap<String, f64>,
+}
+
+impl<'a> ExprParser<'a> {
+    fn skip_ws(&mut self) {
+        while self.pos < self.bytes.len() && self.bytes[self.pos].is_ascii_whitespace() {
+            self.pos += 1;
+        }
+    }
+
+    fn parse_add(&mut self) -> Result<f64, String> {
+        let mut lhs = self.parse_mul()?;
+        loop {
+            self.skip_ws();
+            if self.pos >= self.bytes.len() {
+                break;
+            }
+            match self.bytes[self.pos] {
+                b'+' => {
+                    self.pos += 1;
+                    lhs += self.parse_mul()?;
+                }
+                b'-' => {
+                    self.pos += 1;
+                    lhs -= self.parse_mul()?;
+                }
+                _ => break,
+            }
+        }
+        Ok(lhs)
+    }
+
+    fn parse_mul(&mut self) -> Result<f64, String> {
+        let mut lhs = self.parse_unary()?;
+        loop {
+            self.skip_ws();
+            if self.pos >= self.bytes.len() {
+                break;
+            }
+            match self.bytes[self.pos] {
+                b'*' => {
+                    self.pos += 1;
+                    lhs *= self.parse_unary()?;
+                }
+                b'/' => {
+                    self.pos += 1;
+                    let rhs = self.parse_unary()?;
+                    if rhs.abs() < 1e-12 {
+                        return Err("[CHECK] recipe expression division by zero".into());
+                    }
+                    lhs /= rhs;
+                }
+                _ => break,
+            }
+        }
+        Ok(lhs)
+    }
+
+    fn parse_unary(&mut self) -> Result<f64, String> {
+        self.skip_ws();
+        if self.pos < self.bytes.len() && self.bytes[self.pos] == b'-' {
+            self.pos += 1;
+            return Ok(-self.parse_unary()?);
+        }
+        if self.pos < self.bytes.len() && self.bytes[self.pos] == b'+' {
+            self.pos += 1;
+            return self.parse_unary();
+        }
+        self.parse_primary()
+    }
+
+    fn parse_primary(&mut self) -> Result<f64, String> {
+        self.skip_ws();
+        if self.pos >= self.bytes.len() {
+            return Err("[CHECK] unexpected end of recipe expression".into());
+        }
+        if self.bytes[self.pos] == b'(' {
+            self.pos += 1;
+            let v = self.parse_add()?;
+            self.skip_ws();
+            if self.pos >= self.bytes.len() || self.bytes[self.pos] != b')' {
+                return Err("[CHECK] missing ')' in recipe expression".into());
+            }
+            self.pos += 1;
+            return Ok(v);
+        }
+        let start = self.pos;
+        if self.bytes[self.pos].is_ascii_digit() || self.bytes[self.pos] == b'.' {
+            while self.pos < self.bytes.len()
+                && (self.bytes[self.pos].is_ascii_digit() || self.bytes[self.pos] == b'.')
+            {
+                self.pos += 1;
+            }
+            let s = std::str::from_utf8(&self.bytes[start..self.pos])
+                .map_err(|e| format!("[CHECK] utf8 error in recipe expr: {e}"))?;
+            return s
+                .parse::<f64>()
+                .map_err(|e| format!("[CHECK] invalid number '{s}' in recipe expr: {e}"));
+        }
+        if self.bytes[self.pos].is_ascii_alphabetic() || self.bytes[self.pos] == b'_' {
+            while self.pos < self.bytes.len()
+                && (self.bytes[self.pos].is_ascii_alphanumeric() || self.bytes[self.pos] == b'_')
+            {
+                self.pos += 1;
+            }
+            let ident = std::str::from_utf8(&self.bytes[start..self.pos])
+                .map_err(|e| format!("[CHECK] utf8 error in recipe ident: {e}"))?;
+            return self
+                .vars
+                .get(ident)
+                .copied()
+                .ok_or_else(|| format!("[CHECK] unknown variable '{ident}' in recipe expression"));
+        }
+        Err(format!(
+            "[CHECK] unexpected token '{}' in recipe expression",
+            self.bytes[self.pos] as char
+        ))
+    }
+}
+
+pub fn eval_recipe_expr(expr: &str, vars: &BTreeMap<String, f64>) -> Result<f64, String> {
+    let mut parser = ExprParser {
+        bytes: expr.as_bytes(),
+        pos: 0,
+        vars,
+    };
+    let val = parser.parse_add()?;
+    parser.skip_ws();
+    if parser.pos != parser.bytes.len() {
+        return Err(format!(
+            "[CHECK] trailing tokens in recipe expression '{expr}'"
+        ));
+    }
+    if !val.is_finite() {
+        return Err(format!(
+            "[CHECK] non-finite value from recipe expression '{expr}'"
+        ));
+    }
+    Ok(val)
+}
+
+pub fn render_forma_pipe_recipe(
+    recipe: &FormaPipeRecipe,
+    mapped_spec: &Value,
+) -> Result<String, String> {
+    let mut vars: BTreeMap<String, f64> = recipe.defaults.clone();
+    if let Some(obj) = mapped_spec.as_object() {
+        for (k, v) in obj {
+            if let Some(n) = v.as_f64() {
+                if n.is_finite() {
+                    vars.insert(k.clone(), n);
+                }
+            } else if let Some(b) = v.as_bool() {
+                vars.insert(k.clone(), if b { 1.0 } else { 0.0 });
+            }
+        }
+    }
+    for dv in &recipe.derived_vars {
+        let val = eval_recipe_expr(&dv.expr, &vars)?;
+        vars.insert(dv.name.clone(), val);
+    }
+
+    let mut rendered_lines = Vec::with_capacity(recipe.script_lines.len());
+    for line in &recipe.script_lines {
+        let mut out = String::with_capacity(line.len() + 32);
+        let mut rest = line.as_str();
+        while let Some(open) = rest.find("{{") {
+            out.push_str(&rest[..open]);
+            let after_open = &rest[open + 2..];
+            let Some(close) = after_open.find("}}") else {
+                return Err(format!("[CHECK] unclosed '{{{{' in recipe line: {line}"));
+            };
+            let key = after_open[..close].trim();
+            let val = vars.get(key).copied().ok_or_else(|| {
+                format!("[CHECK] unresolved placeholder '{{{{{key}}}}}' in recipe line: {line}")
+            })?;
+            let formatted = if (val - val.round()).abs() < 1e-9 && val.abs() < 1e9 {
+                format!("{}", val.round() as i64)
+            } else {
+                format!("{val:.6}")
+            };
+            out.push_str(&formatted);
+            rest = &after_open[close + 2..];
+        }
+        out.push_str(rest);
+        rendered_lines.push(out);
+    }
+    Ok(rendered_lines.join("\n"))
+}
+
+pub fn materialize_forma_pipe_recipe(
+    recipe: &FormaPipeRecipe,
+    mapped_spec: &Value,
+) -> Result<PolyMesh, String> {
+    let script = render_forma_pipe_recipe(recipe, mapped_spec)?;
+    let mut scene = geometry::lang::session::new_sandboxed_forma_scene();
+    scene.strict_manifold = false;
+    geometry::lang::pipeline::eval_pipe(&mut scene, &script)
+        .map_err(|e| format!("[CHECK] formaPipeRecipe eval failed: {e}\nscript:\n{script}"))?;
+    if !recipe.output_part.trim().is_empty() {
+        if let Ok(mesh) = scene.get_part(recipe.output_part.trim()) {
+            return Ok((**mesh).clone());
+        }
+    }
+    scene
+        .merged_scene_mesh()
+        .map_err(|e| format!("[CHECK] formaPipeRecipe produced no mesh: {e}"))
+}
+
 pub type ParametricBuilderFn = Box<dyn Fn(&Value, u32) -> Result<PolyMesh, String> + Send + Sync>;
 
 pub struct ParametricBuilderRegistry {
@@ -353,6 +586,9 @@ impl ParametricBuilderRegistry {
         let canonical = map.id.to_ascii_lowercase();
         if let Some(custom) = self.custom_builders.get(&canonical) {
             return custom(&mapped, op_id);
+        }
+        if let Some(ref recipe) = map.forma_pipe_recipe {
+            return materialize_forma_pipe_recipe(recipe, &mapped);
         }
         geometry::core::primitives::build_registered_parametric(&map.id, &mapped, op_id)
             .map_err(|e| format!("[CHECK] {e}"))
