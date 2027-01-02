@@ -111,6 +111,7 @@ mod tests {
             round_decimals: 3,
             default_part_id: "box".into(),
             default_material: None,
+            forma_pipe_recipe: None,
         };
         let derived = derive_spec_from_measure(&doc, &custom_map, None);
         assert!((derived["w"].as_f64().unwrap_or(0.0) - 1.54).abs() <= 1e-3);

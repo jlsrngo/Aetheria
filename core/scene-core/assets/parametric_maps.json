@@ -70,6 +70,183 @@
         "alpha": 1.0,
         "doubleSided": false
       }
+    },
+    {
+      "id": "sculpted_bust_pipe",
+      "aliases": ["organic_bust_pipe"],
+      "description": "100% forma_pipe compositional organic sculpted form (zero category-specific Rust primitives)",
+      "morphRules": [
+        { "param": "height", "source": "base.morphs.scale", "scale": 0.24, "offset": 0.0, "min": 0.05, "max": 2.0 },
+        { "param": "jaw_width", "source": "base.morphs.jaw_width", "scale": 0.70, "offset": 0.0, "min": 0.40, "max": 1.05 },
+        { "param": "cheek_fullness", "source": "base.morphs.cheek_width", "preOffset": -0.70, "scale": 0.50, "offset": 0.0, "min": 0.0, "max": 0.50 },
+        { "param": "nose_length", "source": "base.morphs.nose_length", "scale": 0.21, "offset": 0.0, "min": 0.08, "max": 0.34 },
+        { "param": "nose_projection", "source": "base.morphs.nose_proj", "scale": 0.072, "offset": 0.0, "min": 0.02, "max": 0.14 },
+        { "param": "mouth_width", "source": "base.morphs.mouth_width", "scale": 0.28, "offset": 0.0, "min": 0.14, "max": 0.46 },
+        { "param": "lip_fullness", "source": "base.morphs.lip_fullness", "scale": 0.020, "offset": 0.0, "min": 0.005, "max": 0.06 },
+        { "param": "brow_prominence", "source": "base.morphs.brow_prominence", "scale": 0.032, "offset": 0.0, "min": 0.0, "max": 0.08 }
+      ],
+      "measureRules": [
+        { "param": "height", "source": "reference_height_m", "scale": 1.0, "offset": 0.0, "min": 0.05, "max": 2.0 },
+        { "param": "width_ratio", "source": "aspect_ratio", "scale": 1.0, "offset": 0.0, "min": 0.45, "max": 1.30 },
+        {
+          "param": "depth_ratio",
+          "source": "depth_ratio",
+          "fallbackSource": "aspect_ratio",
+          "fallbackScale": 1.08,
+          "fallbackMin": 0.55,
+          "fallbackMax": 1.15,
+          "scale": 1.0,
+          "offset": 0.0,
+          "min": 0.50,
+          "max": 1.30
+        },
+        {
+          "param": "jaw_width",
+          "source": "slice_width@0.30",
+          "fallbackSource": "aspect_ratio",
+          "fallbackScale": 0.85,
+          "divideBy": "aspect_ratio",
+          "divideMin": 0.10,
+          "scale": 0.82,
+          "offset": 0.0,
+          "min": 0.40,
+          "max": 1.05
+        },
+        {
+          "param": "cheek_fullness",
+          "source": "slice_width@0.50",
+          "fallbackSource": "aspect_ratio",
+          "fallbackScale": 1.0,
+          "divideBy": "aspect_ratio",
+          "divideMin": 0.10,
+          "scale": 1.0,
+          "offset": -0.72,
+          "min": 0.0,
+          "max": 0.45
+        }
+      ],
+      "measureDefaults": {
+        "sub": 4
+      },
+      "roundDecimals": 3,
+      "defaultPartId": "subject",
+      "defaultMaterial": {
+        "name": "primary_surface",
+        "fallbackColor": [0.80, 0.68, 0.58],
+        "metallic": 0.0,
+        "roughness": 0.72,
+        "alpha": 1.0,
+        "doubleSided": false
+      },
+      "formaPipeRecipe": {
+        "outputPart": "subject",
+        "defaults": {
+          "height": 0.24,
+          "width_ratio": 0.74,
+          "depth_ratio": 0.80,
+          "jaw_width": 0.70,
+          "chin_width": 0.36,
+          "cheek_fullness": 0.16,
+          "brow_prominence": 0.032,
+          "eye_line": 0.50,
+          "nose_length": 0.21,
+          "nose_projection": 0.072,
+          "mouth_width": 0.28,
+          "lip_fullness": 0.020,
+          "sub": 4
+        },
+        "derivedVars": [
+          { "name": "hz", "expr": "height * 0.5" },
+          { "name": "hx", "expr": "hz * width_ratio" },
+          { "name": "hy", "expr": "hz * depth_ratio" },
+          { "name": "chin_dx", "expr": "-hx * (0.32 - 0.30 * chin_width)" },
+          { "name": "jaw_dx", "expr": "-hx * (0.22 - 0.24 * jaw_width)" },
+          { "name": "crown_dx", "expr": "-hx * 0.04" },
+          { "name": "back_tuck", "expr": "-hy * 0.20" },
+          { "name": "chin_fwd", "expr": "-hy * 0.06" },
+          { "name": "sock_x", "expr": "hx * 0.34" },
+          { "name": "sock_y", "expr": "-hy * 0.86" },
+          { "name": "sock_z", "expr": "hz * (eye_line * 2.0 - 1.0)" },
+          { "name": "sock_rx", "expr": "hx * 0.28" },
+          { "name": "sock_ry", "expr": "hy * 0.22" },
+          { "name": "sock_rz", "expr": "hz * 0.14" },
+          { "name": "sock_d", "expr": "hy * 0.085" },
+          { "name": "brow_z", "expr": "sock_z + hz * 0.16" },
+          { "name": "brow_r", "expr": "hx * 0.36" },
+          { "name": "brow_str", "expr": "hy * brow_prominence * 2.0" },
+          { "name": "cheek_x", "expr": "hx * 0.50" },
+          { "name": "cheek_y", "expr": "-hy * 0.72" },
+          { "name": "cheek_z", "expr": "sock_z - hz * 0.20" },
+          { "name": "cheek_r", "expr": "hx * 0.46" },
+          { "name": "cheek_str", "expr": "hx * (0.04 + 0.18 * cheek_fullness)" },
+          { "name": "nose_y", "expr": "-hy * 0.94" },
+          { "name": "nose_z", "expr": "sock_z - height * nose_length * 0.55" },
+          { "name": "nose_r", "expr": "hx * 0.32" },
+          { "name": "nose_str", "expr": "height * nose_projection * 0.62" },
+          { "name": "mouth_y", "expr": "-hy * 0.88" },
+          { "name": "mouth_z", "expr": "hz * (-0.54)" },
+          { "name": "mouth_r", "expr": "hx * mouth_width * 0.95" },
+          { "name": "lip_str", "expr": "height * lip_fullness * 0.95" },
+          { "name": "groove_str", "expr": "height * (0.006 + 0.16 * lip_fullness)" }
+        ],
+        "scriptLines": [
+          "subject = quadsphere(r=1.0, sub={{sub}})",
+          "  | scale({{hx}}, {{hy}}, {{hz}})",
+          "  | ffd(res=(2, 2, 3), interp=\"bspline\", mirror_x=1, offsets=[(2, 0, 0, {{chin_dx}}, 0, 0), (2, 1, 0, {{chin_dx}}, 0, 0), (2, 2, 0, {{chin_dx}}, 0, 0), (2, 0, 1, {{jaw_dx}}, 0, 0), (2, 1, 1, {{jaw_dx}}, 0, 0), (2, 2, 1, {{jaw_dx}}, 0, 0), (2, 0, 3, {{crown_dx}}, 0, 0), (2, 1, 3, {{crown_dx}}, 0, 0), (2, 2, 3, {{crown_dx}}, 0, 0), (1, 2, 0, 0, {{back_tuck}}, 0), (1, 0, 0, 0, {{chin_fwd}}, 0)])",
+          "  | ellipsoid_recess(center=({{sock_x}}, {{sock_y}}, {{sock_z}}), radii=({{sock_rx}}, {{sock_ry}}, {{sock_rz}}), dir=(0, 1, 0), depth={{sock_d}}, mirror_x=1)",
+          "  | sculpt(\"inflate\", at=({{sock_x}}, {{sock_y}}, {{brow_z}}), r={{brow_r}}, strength={{brow_str}}, dir=(0, -1, 0), mirror_x=1)",
+          "  | sculpt(\"inflate\", at=({{cheek_x}}, {{cheek_y}}, {{cheek_z}}), r={{cheek_r}}, strength={{cheek_str}}, dir=(0.45, -0.89, 0), mirror_x=1)",
+          "  | sculpt(\"grab\", at=(0, {{nose_y}}, {{nose_z}}), r={{nose_r}}, strength={{nose_str}}, dir=(0, -1, -0.08))",
+          "  | sculpt(\"inflate\", at=(0, {{mouth_y}}, {{mouth_z}}), r={{mouth_r}}, strength={{lip_str}}, dir=(0, -1, 0))",
+          "  | sculpt(\"crease\", at=(0, {{mouth_y}}, {{mouth_z}}), r={{mouth_r}}, strength={{groove_str}}, dir=(0, 1, 0))",
+          "  | repair(smooth=2)"
+        ]
+      }
+    },
+    {
+      "id": "flanged_collar_pipe",
+      "aliases": ["cad_collar_pipe"],
+      "description": "100% forma_pipe non-organic mechanical CAD flanged collar with through-bore",
+      "morphRules": [
+        { "param": "height", "source": "base.morphs.scale", "scale": 0.40, "offset": 0.0, "min": 0.05, "max": 3.0 },
+        { "param": "flange_ratio", "source": "base.morphs.flange_ratio", "scale": 1.0, "offset": 0.0, "min": 1.10, "max": 2.40 }
+      ],
+      "measureRules": [
+        { "param": "height", "source": "reference_height_m", "scale": 1.0, "offset": 0.0, "min": 0.05, "max": 3.0 },
+        { "param": "outer_radius", "source": "aspect_ratio", "scale": 0.35, "offset": 0.0, "min": 0.05, "max": 1.0 }
+      ],
+      "measureDefaults": {},
+      "roundDecimals": 3,
+      "defaultPartId": "subject",
+      "defaultMaterial": {
+        "name": "alloy_surface",
+        "fallbackColor": [0.72, 0.75, 0.80],
+        "metallic": 0.75,
+        "roughness": 0.30,
+        "alpha": 1.0,
+        "doubleSided": false
+      },
+      "formaPipeRecipe": {
+        "outputPart": "subject",
+        "defaults": {
+          "height": 0.40,
+          "outer_radius": 0.14,
+          "flange_ratio": 1.55,
+          "flange_height_ratio": 0.25,
+          "bore_ratio": 0.55
+        },
+        "derivedVars": [
+          { "name": "flange_r", "expr": "outer_radius * flange_ratio" },
+          { "name": "flange_h", "expr": "height * flange_height_ratio" },
+          { "name": "bore_r", "expr": "outer_radius * bore_ratio" },
+          { "name": "bore_h", "expr": "height + 0.04" }
+        ],
+        "scriptLines": [
+          "subject = cyl(r={{outer_radius}}, h={{height}}, segs=32, z0=0)",
+          "  | union(cyl(r={{flange_r}}, h={{flange_h}}, segs=32, z0=0))",
+          "  | cut(cyl(r={{bore_r}}, h={{bore_h}}, segs=32, z0=-0.02))"
+        ]
+      }
     }
   ]
 }
