@@ -1,13 +1,15 @@
 pub mod critic;
-pub mod head_params;
 pub mod measure_image;
+pub mod spec_from_measure;
 
 pub use critic::{
     critique_render_images, CriticReport, CriticThresholds, LandmarkError, SliceDelta,
 };
-pub use head_params::{build_head_bust_ir_from_measure_doc, derive_head_spec_from_measure_doc};
 pub use measure_image::{
     mask_foreground_bbox, measure_dynamic_image_to_doc, measure_slice_widths, DEFAULT_SLICE_FRACS,
+};
+pub use spec_from_measure::{
+    build_parametric_ir_from_measure_doc, derive_spec_from_measure_doc,
 };
 
 use crate::engine::universal_construction::compile_measure_doc;
@@ -144,15 +146,16 @@ pub fn execute_measure_reference_action(workspace_dir: &str, args: &Value) -> Va
         Err(e) => return json!({ "ok": false, "error": e }),
     };
 
-    let include_head_spec = args
-        .get("deriveHeadSpec")
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
-    let head_spec = if include_head_spec {
-        Some(derive_head_spec_from_measure_doc(
-            &doc,
-            args.get("headSpecOverrides"),
-        ))
+    let derived_spec = if let Some(builder_id) = args
+        .get("deriveBuilder")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        match derive_spec_from_measure_doc(&doc, builder_id, args.get("specOverrides")) {
+            Ok(v) => Some(v),
+            Err(e) => return json!({ "ok": false, "error": e }),
+        }
     } else {
         None
     };
@@ -161,7 +164,7 @@ pub fn execute_measure_reference_action(workspace_dir: &str, args: &Value) -> Va
         "ok": true,
         "measureDoc": doc,
         "compiledConstraints": compiled,
-        "headSpec": head_spec
+        "derivedSpec": derived_spec
     })
 }
 
