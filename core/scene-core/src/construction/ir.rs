@@ -358,6 +358,13 @@ pub enum GeometryIntent {
         #[serde(default)]
         include_attachments: Option<bool>,
     },
+    TwoViewContourLoft {
+        slices: Vec<geometry::core::contour_fit::ContourSlice2View>,
+        z_min: f64,
+        z_max: f64,
+        #[serde(default)]
+        segments: Option<usize>,
+    },
 }
 
 fn default_sheet_thickness() -> f64 {
@@ -668,6 +675,20 @@ pub enum ModifierOp {
     },
     Stack {
         modifiers: Vec<geometry::modifiers::ModifierEntry>,
+    },
+    ContourFit {
+        slices: Vec<geometry::core::contour_fit::ContourSlice2View>,
+        #[serde(default)]
+        strength: Option<f64>,
+        #[serde(default)]
+        smooth_iters: Option<usize>,
+        #[serde(default)]
+        preserve_sharp_deg: Option<f64>,
+    },
+    SharpFair {
+        iterations: usize,
+        #[serde(default)]
+        crease_deg: Option<f64>,
     },
 }
 
