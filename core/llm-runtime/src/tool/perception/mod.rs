@@ -3,7 +3,10 @@ pub mod measure_image;
 pub mod spec_from_measure;
 
 pub use critic::{
-    critique_render_images, CriticReport, CriticThresholds, LandmarkError, SliceDelta,
+    critic_composite_score, critique_render_images, evaluate_critic_turn, run_bounded_critic_loop,
+    validate_critic_thresholds, CriticConvergenceReport, CriticConvergenceStatus,
+    CriticConvergenceStep, CriticReport, CriticThresholds, CriticTurnDecision, LandmarkError,
+    SliceDelta,
 };
 pub use measure_image::{
     extract_silhouette_landmarks, mask_foreground_bbox, measure_dynamic_image_to_doc,
@@ -244,15 +247,36 @@ pub fn execute_critique_render_action(workspace_dir: &str, args: &Value) -> Valu
 
     let ref_lm = parse_landmarks_map(args.get("referenceLandmarks"));
     let cand_lm = parse_landmarks_map(args.get("renderLandmarks"));
-    let thresholds = args
-        .get("thresholds")
-        .and_then(|v| serde_json::from_value::<CriticThresholds>(v.clone()).ok());
+    let thresholds = if let Some(raw_th) = args.get("thresholds") {
+        let parsed = match serde_json::from_value::<CriticThresholds>(raw_th.clone()) {
+            Ok(t) => t,
+            Err(e) => {
+                return json!({
+                    "ok": false,
+                    "error": format!("[CHECK] Invalid critic thresholds: {e}")
+                })
+            }
+        };
+        match validate_critic_thresholds(parsed) {
+            Ok(t) => Some(t),
+            Err(e) => return json!({ "ok": false, "error": e }),
+        }
+    } else {
+        None
+    };
 
     let report = critique_render_images(&ref_img, &cand_img, &ref_lm, &cand_lm, thresholds);
+    let prev_score = args.get("previousScore").and_then(Value::as_f64);
+    let min_imp = args
+        .get("minImprovement")
+        .and_then(Value::as_f64)
+        .unwrap_or(0.005);
+    let convergence = evaluate_critic_turn(&report, prev_score, min_imp);
     json!({
         "ok": true,
         "referencePath": rel_ref,
         "renderPath": rel_cand,
-        "critic": report
+        "critic": report,
+        "convergence": convergence
     })
 }
