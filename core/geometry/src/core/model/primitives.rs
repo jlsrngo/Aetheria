@@ -46,6 +46,21 @@ pub use tube_loft::{
 pub(crate) use thread_sweep::add_sweep_rings;
 pub use thread_sweep::{THREAD_MAX_RINGS, THREAD_RINGS_PER_PITCH};
 
+pub fn build_registered_parametric(
+    builder_id: &str,
+    spec: &serde_json::Value,
+    op_id: u32,
+) -> Result<PolyMesh, String> {
+    match builder_id.trim().to_ascii_lowercase().as_str() {
+        "head_form" => {
+            let params: HeadFormParams =
+                serde_json::from_value(spec.clone()).unwrap_or_default();
+            make_head_form(&params, op_id)
+        }
+        other => Err(format!("unknown registered parametric primitive '{other}'")),
+    }
+}
+
 use loft_refine::*;
 
 pub fn make_garment_panel(

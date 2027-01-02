@@ -1,0 +1,75 @@
+{
+  "version": 1,
+  "builders": [
+    {
+      "id": "head_form",
+      "aliases": ["head_bust", "head_spec"],
+      "description": "Procedural quadsphere parametric form mapping",
+      "morphRules": [
+        { "param": "height", "source": "base.morphs.scale", "scale": 0.24, "offset": 0.0, "min": 0.05, "max": 2.0 },
+        { "param": "jaw_width", "source": "base.morphs.jaw_width", "scale": 0.70, "offset": 0.0, "min": 0.40, "max": 1.05 },
+        { "param": "cheek_fullness", "source": "base.morphs.cheek_width", "preOffset": -0.70, "scale": 0.50, "offset": 0.0, "min": 0.0, "max": 0.50 },
+        { "param": "nose_length", "source": "base.morphs.nose_length", "scale": 0.21, "offset": 0.0, "min": 0.08, "max": 0.34 },
+        { "param": "nose_width", "source": "base.morphs.nose_width", "scale": 0.16, "offset": 0.0, "min": 0.08, "max": 0.30 },
+        { "param": "nose_projection", "source": "base.morphs.nose_proj", "scale": 0.072, "offset": 0.0, "min": 0.02, "max": 0.14 },
+        { "param": "mouth_width", "source": "base.morphs.mouth_width", "scale": 0.28, "offset": 0.0, "min": 0.14, "max": 0.46 },
+        { "param": "lip_fullness", "source": "base.morphs.lip_fullness", "scale": 0.020, "offset": 0.0, "min": 0.005, "max": 0.06 },
+        { "param": "brow_prominence", "source": "base.morphs.brow_prominence", "scale": 0.032, "offset": 0.0, "min": 0.0, "max": 0.08 }
+      ],
+      "measureRules": [
+        { "param": "height", "source": "reference_height_m", "scale": 1.0, "offset": 0.0, "min": 0.05, "max": 2.0 },
+        { "param": "width_ratio", "source": "aspect_ratio", "scale": 1.0, "offset": 0.0, "min": 0.45, "max": 1.30 },
+        {
+          "param": "depth_ratio",
+          "source": "depth_ratio",
+          "fallbackSource": "aspect_ratio",
+          "fallbackScale": 1.08,
+          "fallbackMin": 0.55,
+          "fallbackMax": 1.15,
+          "scale": 1.0,
+          "offset": 0.0,
+          "min": 0.50,
+          "max": 1.30
+        },
+        {
+          "param": "jaw_width",
+          "source": "slice_width@0.30",
+          "fallbackSource": "aspect_ratio",
+          "fallbackScale": 0.85,
+          "divideBy": "aspect_ratio",
+          "divideMin": 0.10,
+          "scale": 0.82,
+          "offset": 0.0,
+          "min": 0.40,
+          "max": 1.05
+        },
+        {
+          "param": "cheek_fullness",
+          "source": "slice_width@0.50",
+          "fallbackSource": "aspect_ratio",
+          "fallbackScale": 1.0,
+          "divideBy": "aspect_ratio",
+          "divideMin": 0.10,
+          "scale": 1.0,
+          "offset": -0.72,
+          "min": 0.0,
+          "max": 0.45
+        }
+      ],
+      "measureDefaults": {
+        "sculpt_features": true,
+        "sub": 4
+      },
+      "roundDecimals": 3,
+      "defaultPartId": "subject",
+      "defaultMaterial": {
+        "name": "primary_surface",
+        "fallbackColor": [0.80, 0.68, 0.58],
+        "metallic": 0.0,
+        "roughness": 0.72,
+        "alpha": 1.0,
+        "doubleSided": false
+      }
+    }
+  ]
+}

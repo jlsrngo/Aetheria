@@ -5,7 +5,7 @@ pub fn rig_studio_tool_definition() -> Value {
         "action": {
             "type": "string",
             "enum": ["describe", "forma_pipe", "forma_tx", "forma_inspect", "forma_export", "geo_nodes", "analyze_reference", "measure_reference", "critique_render", "review_model", "universal_build", "unified_character", "unified_set_motion", "unified_render_video"],
-            "description": "Operation: `describe`, Forma tools (`forma_pipe`, `forma_tx`, `forma_inspect`, `forma_export`), `geo_nodes` (non-destructive procedural `GeometryNodeGraph` evaluation & GLB export), `analyze_reference`, `measure_reference` (pure-Rust image -> MeasureDoc JSON + compiled Tahap B SemanticConstraints + optional headSpec for `head_form`), `critique_render` (pure-Rust Critic comparing reference vs render PNG on mask IoU, per-height slice deltas, and landmark L2 errors), `review_model`, `universal_build`, `unified_character`, `unified_set_motion`, and `unified_render_video`."
+            "description": "Operation: `describe`, Forma tools (`forma_pipe`, `forma_tx`, `forma_inspect`, `forma_export`), `geo_nodes` (non-destructive procedural `GeometryNodeGraph` evaluation & GLB export), `analyze_reference`, `measure_reference` (pure-Rust image -> MeasureDoc JSON + compiled Tahap B SemanticConstraints + optional `derivedSpec` via `parametric_maps.json`), `critique_render` (pure-Rust Critic comparing reference vs render PNG on mask IoU, per-height slice deltas, and landmark L2 errors), `review_model`, `universal_build`, `unified_character`, `unified_set_motion`, and `unified_render_video`."
         },
         "topic": { "type": "string", "enum": ["capabilities", "styles", "packs", "constraint_packs", "plan", "forma_pipe", "geo_nodes", "character_forma", "forma_compact", "forma_gbnf", "material", "deform", "curves", "uv", "remesh", "scene", "print"], "description": "For `describe`: compact engine topic, constraint packs catalog (`packs`), `geo_nodes` schema, or Forma progressive spec topic." }
     }) {
@@ -32,7 +32,8 @@ pub fn rig_studio_tool_definition() -> Value {
         "renderPath": { "type": "string", "description": "Workspace-relative rendered preview PNG for `critique_render` comparison against `referencePath`." },
         "targetPart": { "type": "string", "description": "For `measure_reference`: target ConstructionIr component ID to bind compiled slice/aspect constraints (default `body`)." },
         "referenceHeightM": { "type": "number", "description": "For `measure_reference`: real-world height in meters for the reference subject (default `1.0`)." },
-        "deriveHeadSpec": { "type": "boolean", "description": "For `measure_reference`: also derive a `headSpec` JSON parameter payload ready for `GeometryIntent::ParametricSpec { builder: \"head_bust\" }`." },
+        "deriveBuilder": { "type": "string", "description": "For `measure_reference`: registered parametric builder ID from `parametric_maps.json` to derive a `derivedSpec` JSON payload for `GeometryIntent::ParametricSpec`." },
+        "specOverrides": { "type": "object", "description": "For `measure_reference`: optional JSON field overrides merged into `derivedSpec`." },
         "landmarks": { "type": "object", "description": "Optional normalized 2D landmark map `{ name: [u, v] }` for `measure_reference`." },
         "referenceLandmarks": { "type": "object", "description": "Optional reference 2D landmark map `{ name: [u, v] }` for `critique_render`." },
         "renderLandmarks": { "type": "object", "description": "Optional rendered 2D landmark map `{ name: [u, v] }` for `critique_render`." },

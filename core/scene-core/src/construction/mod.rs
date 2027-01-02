@@ -4,6 +4,7 @@ pub mod grammar;
 pub mod ir;
 pub mod measure_doc;
 pub mod packs;
+pub mod parametric_maps;
 pub mod planner;
 
 pub use evaluate::ConstraintEvalResult;
@@ -20,6 +21,11 @@ pub use measure_doc::{
 pub use packs::{
     expand_packs, resolve_constraint_pack, ConstraintPackCatalog, ConstraintPackSpec,
     EffectiveConstraint, ExpandedPackPlan,
+};
+pub use parametric_maps::{
+    apply_morph_rules, build_parametric_ir_from_measure, derive_spec_from_measure,
+    materialize_parametric_spec, ParametricBuilderMap, ParametricBuilderRegistry,
+    ParametricMapCatalog, ParametricMaterialDefaults, ParametricRule,
 };
 pub use planner::{plan_and_build, plan_and_build_session, ConstructionBuildResult};
 
