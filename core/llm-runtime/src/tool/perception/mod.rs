@@ -6,7 +6,8 @@ pub use critic::{
     critique_render_images, CriticReport, CriticThresholds, LandmarkError, SliceDelta,
 };
 pub use measure_image::{
-    mask_foreground_bbox, measure_dynamic_image_to_doc, measure_slice_widths, DEFAULT_SLICE_FRACS,
+    extract_silhouette_landmarks, mask_foreground_bbox, measure_dynamic_image_to_doc,
+    measure_multiview_to_doc, measure_side_depth_ratio, measure_slice_widths, DEFAULT_SLICE_FRACS,
 };
 pub use spec_from_measure::{
     build_parametric_ir_from_measure_doc, derive_spec_from_measure_doc,
@@ -100,6 +101,29 @@ pub fn execute_measure_reference_action(workspace_dir: &str, args: &Value) -> Va
         }
     };
 
+    let side_img = if let Some(rel_side) = args
+        .get("sideImagePath")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let side_path = match resolve_isolated_path(workspace_dir, rel_side) {
+            Ok(p) => p,
+            Err(e) => return json!({ "ok": false, "error": e }),
+        };
+        match image::open(&side_path) {
+            Ok(i) => Some(i),
+            Err(e) => {
+                return json!({
+                    "ok": false,
+                    "error": format!("[CHECK] Failed decoding side image '{}': {e}", rel_side)
+                })
+            }
+        }
+    } else {
+        None
+    };
+
     let ref_h = args
         .get("referenceHeightM")
         .and_then(Value::as_f64)
@@ -115,8 +139,9 @@ pub fn execute_measure_reference_action(workspace_dir: &str, args: &Value) -> Va
     let landmarks = parse_landmarks_map(args.get("landmarks"));
     let pair_specs = parse_pair_specs(args.get("pairSpecs"));
 
-    let doc = measure_dynamic_image_to_doc(
+    let doc = measure_multiview_to_doc(
         &img,
+        side_img.as_ref(),
         rel_in,
         ref_h,
         slice_fracs_vec.as_deref(),
