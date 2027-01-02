@@ -126,14 +126,37 @@ pub fn hullyeah_unwrap_and_pack_forma_mesh(
     if hm.uvs.len() != hm.tris.len() || rep.charts == 0 {
         return Err("hullyeah_unwrap_and_pack_forma_mesh: packer produced empty UV atlas".into());
     }
-    for face in &mut mesh.faces {
-        face.uvs = vec![[0.0, 0.0]; face.verts.len()];
-    }
+    let mut staged: Vec<Vec<Option<[f32; 2]>>> = mesh
+        .faces
+        .iter()
+        .map(|f| vec![None; f.verts.len()])
+        .collect();
     for ((fi, [ia, ib, ic]), tri_uv) in tri_corners.into_iter().zip(hm.uvs.into_iter()) {
-        let uvs = &mut mesh.faces[fi].uvs;
-        uvs[ia] = [tri_uv[0].x as f32, tri_uv[0].y as f32];
-        uvs[ib] = [tri_uv[1].x as f32, tri_uv[1].y as f32];
-        uvs[ic] = [tri_uv[2].x as f32, tri_uv[2].y as f32];
+        let uvs = &mut staged[fi];
+        let incoming = [
+            (ia, [tri_uv[0].x as f32, tri_uv[0].y as f32]),
+            (ib, [tri_uv[1].x as f32, tri_uv[1].y as f32]),
+            (ic, [tri_uv[2].x as f32, tri_uv[2].y as f32]),
+        ];
+        for (idx, uv) in incoming {
+            if let Some(prev) = uvs[idx] {
+                let du = prev[0] - uv[0];
+                let dv = prev[1] - uv[1];
+                if (du * du + dv * dv) > 1e-4 {
+                    return Err(
+                        "hullyeah_unwrap_and_pack_forma_mesh: triangle chart seam split a non-triangular face"
+                            .into(),
+                    );
+                }
+            }
+            uvs[idx] = Some(uv);
+        }
+    }
+    for (face, face_staged) in mesh.faces.iter_mut().zip(staged.into_iter()) {
+        face.uvs = face_staged
+            .into_iter()
+            .map(|u| u.unwrap_or([0.0, 0.0]))
+            .collect();
     }
     Ok(rep)
 }
@@ -525,5 +548,18 @@ mod tests {
         let uv_rep = hullyeah_unwrap_and_pack_forma_mesh(&mut uv_box, 45.0, 0.015).expect("hullyeah uv pack");
         assert!(uv_rep.charts >= 1);
         assert!(uv_box.faces.iter().all(|f| f.uvs.len() == f.verts.len() && f.mat_id == mat_idx && f.has_tag("uv_target")));
+    }
+
+    #[test]
+    fn hullyeah_unwrap_rejects_quad_split_across_different_triangle_charts() {
+        let mut mesh = PolyMesh::new();
+        let v0 = mesh.add_vert(FVec3::new(0.0, 0.0, 0.0));
+        let v1 = mesh.add_vert(FVec3::new(1.0, 0.0, 0.0));
+        let v2 = mesh.add_vert(FVec3::new(1.0, 1.0, 0.0));
+        let v3 = mesh.add_vert(FVec3::new(0.0, 0.0, 1.0));
+        mesh.add_face([v0, v1, v2, v3], 1, None);
+        let res = hullyeah_unwrap_and_pack_forma_mesh(&mut mesh, 30.0, 0.015);
+        assert!(res.is_err(), "bent 90-deg quad should reject triangle-level seam split");
+        assert!(mesh.faces[0].uvs.is_empty(), "rejected unwrap must not leave partial UVs");
     }
 }

@@ -137,13 +137,21 @@ pub fn resolve_part_graph_with_material_system_ext(
                         ]),
                     );
                 }
+                for p_node in ["pupil_l", "pupil_r"] {
+                    if let Some(material::NodeOp::Sdf { fill, .. }) =
+                        graph.nodes.get_mut(p_node)
+                    {
+                        *fill = material::NodeInput::Vec3([
+                            rgb[0] * 0.18,
+                            rgb[1] * 0.15,
+                            rgb[2] * 0.14,
+                        ]);
+                    }
+                }
             }
             if let Some(rgb) = fl.lid_ink_hex.as_deref().and_then(parse_hex_linear_rgb) {
                 if graph.params.contains_key("lash_color") {
                     graph.params.insert("lash_color".into(), ParamValue::Vec3(rgb));
-                }
-                if graph.params.contains_key("brow_color") {
-                    graph.params.insert("brow_color".into(), ParamValue::Vec3(rgb));
                 }
             }
             if let Some(rgb) = fl.blush_hex.as_deref().and_then(parse_hex_linear_rgb) {
@@ -158,6 +166,7 @@ pub fn resolve_part_graph_with_material_system_ext(
                         .insert("blush_strength".into(), ParamValue::Scalar(bs.clamp(0.0, 1.0)));
                 }
             }
+            apply_face_look_sdf_overrides(&mut graph, fl);
         }
         graph
             .params
@@ -175,6 +184,112 @@ pub fn resolve_part_graph_with_material_system_ext(
         Ok(Some((graph, compiled)))
     } else {
         Ok(Some((resolved.graph, resolved.compiled)))
+    }
+}
+
+fn apply_face_look_sdf_overrides(graph: &mut MaterialGraph, fl: &crate::style_pack::FaceLook) {
+    use material::{NodeOp, SdfShape};
+
+    if fl.lash_weight.is_some() || fl.lid_weight.is_some() {
+        let lw = fl.lash_weight.unwrap_or(1.0) * fl.lid_weight.unwrap_or(1.0);
+        for key in ["lash_l", "lash_r"] {
+            if let Some(NodeOp::Sdf {
+                shape: SdfShape::Bezier { width, .. },
+                ..
+            }) = graph.nodes.get_mut(key)
+            {
+                *width = (*width * lw).clamp(0.0, 0.12);
+            }
+        }
+    }
+    if let Some(bw) = fl.brow_weight {
+        for key in ["brow_l", "brow_r"] {
+            if let Some(NodeOp::Sdf {
+                shape: SdfShape::Bezier { width, .. },
+                ..
+            }) = graph.nodes.get_mut(key)
+            {
+                *width = (*width * bw).clamp(0.0, 0.08);
+            }
+        }
+    }
+    if let Some(br) = fl.blush_radius {
+        let scale = (br / 0.16).clamp(0.4, 2.0);
+        for key in ["blush_l", "blush_r"] {
+            if let Some(NodeOp::Sdf {
+                shape: SdfShape::Box { half_extents, round, .. },
+                ..
+            }) = graph.nodes.get_mut(key)
+            {
+                half_extents[0] *= scale;
+                half_extents[1] *= scale;
+                *round *= scale;
+            }
+        }
+    }
+    if let Some(ir) = fl.iris_ratio {
+        let scale = (ir / 0.72).clamp(0.55, 1.45);
+        for key in ["iris_l", "iris_r", "iris_top_l", "iris_top_r", "iris_glow_l", "iris_glow_r"] {
+            if let Some(NodeOp::Sdf {
+                shape: SdfShape::Circle { radius, .. },
+                ..
+            }) = graph.nodes.get_mut(key)
+            {
+                *radius *= scale;
+            }
+        }
+    }
+    if let Some(hs) = fl.highlight_size {
+        for key in ["catch_l", "catch_r", "spark_l", "spark_r"] {
+            if let Some(NodeOp::Sdf {
+                shape: SdfShape::Circle { radius, .. },
+                ..
+            }) = graph.nodes.get_mut(key)
+            {
+                *radius *= hs;
+            }
+        }
+    }
+    if let Some(hc) = fl.highlight_count {
+        if hc < 2 {
+            for key in ["spark_l", "spark_r"] {
+                if let Some(NodeOp::Sdf {
+                    shape: SdfShape::Circle { radius, .. },
+                    ..
+                }) = graph.nodes.get_mut(key)
+                {
+                    *radius = 0.0;
+                }
+            }
+        }
+        if hc == 0 {
+            for key in ["catch_l", "catch_r"] {
+                if let Some(NodeOp::Sdf {
+                    shape: SdfShape::Circle { radius, .. },
+                    ..
+                }) = graph.nodes.get_mut(key)
+                {
+                    *radius = 0.0;
+                }
+            }
+        }
+    }
+    if fl.mouth_width.is_some() || fl.mouth_curve.is_some() {
+        if let Some(NodeOp::Sdf {
+            shape: SdfShape::Bezier { p0, p1, p2, width },
+            ..
+        }) = graph.nodes.get_mut("mouth")
+        {
+            let mw = fl.mouth_width.unwrap_or(1.0).clamp(0.20, 2.50);
+            let mc = fl.mouth_curve.unwrap_or(1.0).clamp(-1.5, 1.5);
+            let half_x = 0.14 * mw;
+            let base_y = p0[1];
+            p0[0] = -half_x;
+            p2[0] = half_x;
+            p1[0] = 0.0;
+            p1[1] = base_y + 0.08 * mc;
+            *width = (*width * (0.65 + 0.35 * mw.min(1.2))).clamp(0.008, 0.045);
+        }
     }
 }
 
@@ -212,12 +327,27 @@ pub fn bake_part_with_material_system_ext(
         return Ok(None);
     };
     let signals = compute_surface_signals(poly, Vec3::Z, &SurfaceSignalBudget::default());
-    let params = BakeParams {
-        texels_per_meter: 384.0,
-        min_res: 128,
-        max_res: 512,
-        padding: 8,
-        normal_strength: 0.22,
+    let is_anchored_face = graph.params.contains_key("anchor_point")
+        || matches!(
+            graph.toon.as_ref().and_then(|t| t.surface_mode),
+            Some(material::SurfaceShaderMode::FaceSdf)
+        );
+    let params = if is_anchored_face {
+        BakeParams {
+            texels_per_meter: 1024.0,
+            min_res: 512,
+            max_res: 1024,
+            padding: 8,
+            normal_strength: 0.14,
+        }
+    } else {
+        BakeParams {
+            texels_per_meter: 384.0,
+            min_res: 128,
+            max_res: 512,
+            padding: 8,
+            normal_strength: 0.22,
+        }
     };
     let mut maps = bake_material(part_name, poly, &signals, &compiled, &params)?;
     enrich_baked_maps_with_mesh_maps(poly, &mut maps);
@@ -363,5 +493,111 @@ mod tests {
         assert!(maps.position_map.is_some());
         assert!(maps.id_map.is_some());
         assert!(maps.ao_map.is_some());
+    }
+
+    #[test]
+    fn face_look_overrides_mutate_sdf_nodes_preserve_brow_and_bake_high_res() {
+        let mut poly = make_box(0.20, 0.20, 0.20, 1);
+        unwrap_lscm(&mut poly, 45.0, 0.02).unwrap();
+        let reg = PresetRegistry::builtin();
+        let mut sys = MaterialSystem::new();
+        eval_material_doc(
+            &mut sys,
+            &reg,
+            r#"{
+                "version": 1,
+                "materials": {
+                    "face": {
+                        "preset": "anchored_visage_stylized",
+                        "params": {
+                            "brow_color": [0.55, 0.42, 0.44]
+                        }
+                    }
+                },
+                "bindings": [
+                    { "select": { "part": "head_main" }, "material": "face" }
+                ]
+            }"#,
+        )
+        .unwrap();
+        let fl = crate::style_pack::FaceLook {
+            eye_width_frac: Some(0.24),
+            eye_height_frac: Some(0.22),
+            iris_ratio: Some(0.90),
+            iris_hex: Some("#CC4814".into()),
+            highlight_count: Some(1),
+            highlight_size: Some(0.8),
+            lid_ink_hex: Some("#201410".into()),
+            lid_weight: Some(0.6),
+            lash_weight: Some(0.5),
+            blush_radius: Some(0.22),
+            blush_strength: Some(0.75),
+            blush_hex: Some("#EE6E58".into()),
+            brow_weight: Some(1.6),
+            mouth_width: Some(0.45),
+            mouth_curve: Some(-0.4),
+        };
+        let (graph, _) = resolve_part_graph_with_material_system_ext(
+            "head_main",
+            None,
+            &poly,
+            [0.95, 0.78, 0.68, 1.0],
+            &sys,
+            &reg,
+            Some(&fl),
+        )
+        .unwrap()
+        .expect("head_main should resolve");
+
+        match graph.params.get("brow_color") {
+            Some(ParamValue::Vec3(rgb)) => {
+                assert!((rgb[0] - 0.55).abs() < 1e-4, "brow_color should not be clobbered by lid_ink_hex");
+            }
+            other => panic!("expected brow_color vec3, got {other:?}"),
+        }
+
+        if let Some(material::NodeOp::Sdf {
+            shape: material::SdfShape::Bezier { p0, p1, p2, .. },
+            ..
+        }) = graph.nodes.get("mouth")
+        {
+            assert!(p2[0] - p0[0] < 0.15, "mouth_width should shrink mouth span");
+            assert!(p1[1] < p0[1], "negative mouth_curve should arch upward");
+        } else {
+            panic!("expected bezier mouth node");
+        }
+
+        if let Some(material::NodeOp::Sdf {
+            shape: material::SdfShape::Circle { radius, .. },
+            ..
+        }) = graph.nodes.get("spark_l")
+        {
+            assert_eq!(*radius, 0.0, "highlight_count=1 should disable secondary spark");
+        } else {
+            panic!("expected circle spark_l node");
+        }
+
+        if let Some(material::NodeOp::Sdf {
+            fill: material::NodeInput::Vec3(c),
+            ..
+        }) = graph.nodes.get("pupil_l")
+        {
+            assert!(c[0] > c[2], "warm orange iris_hex should tint pupil warm, not navy blue");
+        } else {
+            panic!("expected color fill on pupil_l");
+        }
+
+        let (maps, _) = bake_part_with_material_system_ext(
+            "head_main",
+            None,
+            &poly,
+            [0.95, 0.78, 0.68, 1.0],
+            &sys,
+            &reg,
+            Some(&fl),
+        )
+        .unwrap()
+        .expect("head_main should bake");
+        assert!(maps.width >= 512 && maps.height >= 512, "anchored face should bake at >=512px, got {}x{}", maps.width, maps.height);
     }
 }
