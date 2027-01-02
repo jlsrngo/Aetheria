@@ -118,20 +118,26 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
             srgb_to_oklab(cols[2].rgb),
             srgb_to_oklab(cols[3].rgb)
         );
-
         var best_idx = 0u;
         var best_cost = 1e9;
+        var max_spread = 0.0;
         for (var i = 0u; i < 4u; i = i + 1u) {
             var acc = 0.0;
             for (var j = 0u; j < 4u; j = j + 1u) {
-                acc = acc + length(labs[i] - labs[j]);
+                let d = length(labs[i] - labs[j]);
+                acc = acc + d;
+                max_spread = max(max_spread, d);
             }
             if (acc < best_cost) {
                 best_cost = acc;
                 best_idx = i;
             }
         }
-        base_col = cols[best_idx];
+        let avg_col = 0.25 * (cols[0] + cols[1] + cols[2] + cols[3]);
+        let min_l = min(min(labs[0].x, labs[1].x), min(labs[2].x, labs[3].x));
+        let ink_edge = 1.0 - smoothstep(0.24, 0.36, min_l);
+        let aa_w = smoothstep(0.14, 0.32, max_spread) * ink_edge * 0.72;
+        base_col = mix(cols[best_idx], avg_col, aa_w);
     }
 
     let ssao_str = max(u.post_params.x, 0.0);
