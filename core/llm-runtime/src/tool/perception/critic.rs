@@ -1,12 +1,14 @@
 use super::measure_image::{measure_slice_widths, DEFAULT_SLICE_FRACS};
 use crate::tool::rig_studio::reference_analyzer::{
-    build_foreground_mask, compare_reference_masks, compute_metrics,
+    build_foreground_mask, compare_reference_masks, compute_metrics, ReferenceMask,
+    ReferenceMetrics,
 };
-use image::DynamicImage;
+use image::{DynamicImage, RgbaImage};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 const CRITIC_WORK_DIM: usize = 320;
+const CRITIC_DETAIL_GRID: usize = 64;
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -15,6 +17,10 @@ pub struct CriticThresholds {
     pub max_aspect_delta: f64,
     pub max_slice_error: f64,
     pub max_landmark_error: f64,
+    #[serde(default)]
+    pub min_color_similarity: Option<f64>,
+    #[serde(default)]
+    pub min_interior_edge_similarity: Option<f64>,
 }
 
 impl Default for CriticThresholds {
@@ -24,6 +30,8 @@ impl Default for CriticThresholds {
             max_aspect_delta: 0.12,
             max_slice_error: 0.10,
             max_landmark_error: 0.08,
+            min_color_similarity: None,
+            min_interior_edge_similarity: None,
         }
     }
 }
@@ -56,9 +64,242 @@ pub struct CriticReport {
     pub fill_delta: f64,
     pub max_slice_error: f64,
     pub mean_landmark_error: Option<f64>,
+    pub color_similarity: f64,
+    pub zone_color_similarities: [f64; 3],
+    pub interior_edge_similarity: Option<f64>,
+    pub ref_interior_edge_density: f64,
+    pub render_interior_edge_density: f64,
     pub slice_deltas: Vec<SliceDelta>,
     pub landmark_errors: Vec<LandmarkError>,
     pub hints: Vec<String>,
+}
+
+struct DetailGrid {
+    rgb: Vec<[f64; 3]>,
+    luma: Vec<f64>,
+    inside: Vec<bool>,
+    eroded: Vec<bool>,
+}
+
+fn build_aligned_detail_grid(
+    rgba: &RgbaImage,
+    fm: &ReferenceMask,
+    m: &ReferenceMetrics,
+) -> DetailGrid {
+    let g = CRITIC_DETAIL_GRID;
+    let total = g * g;
+    let mut rgb = vec![[0.0; 3]; total];
+    let mut luma = vec![0.0; total];
+    let mut inside = vec![false; total];
+    let w = fm.width;
+    let h = fm.height;
+    let bx0 = m.bbox[0] as f64;
+    let by0 = m.bbox[1] as f64;
+    let bw = (m.bbox[2] as f64 - bx0).max(1e-4);
+    let bh = (m.bbox[3] as f64 - by0).max(1e-4);
+
+    for gy in 0..g {
+        let v = (gy as f64 + 0.5) / g as f64;
+        let ny = by0 + v * bh;
+        let py = ((ny * h as f64).floor() as isize).max(0).min(h as isize - 1) as usize;
+        for gx in 0..g {
+            let u = (gx as f64 + 0.5) / g as f64;
+            let nx = bx0 + u * bw;
+            let px = ((nx * w as f64).floor() as isize).max(0).min(w as isize - 1) as usize;
+            let idx = gy * g + gx;
+            if fm.mask[py * w + px] {
+                inside[idx] = true;
+                let p = rgba.get_pixel(px as u32, py as u32);
+                let r = p[0] as f64 / 255.0;
+                let gr = p[1] as f64 / 255.0;
+                let b = p[2] as f64 / 255.0;
+                rgb[idx] = [r, gr, b];
+                luma[idx] = 0.299 * r + 0.587 * gr + 0.114 * b;
+            }
+        }
+    }
+
+    let mut eroded = vec![false; total];
+    for gy in 2..(g - 2) {
+        for gx in 2..(g - 2) {
+            let mut all_in = true;
+            for dy in -2_isize..=2 {
+                for dx in -2_isize..=2 {
+                    let ny = (gy as isize + dy) as usize;
+                    let nx = (gx as isize + dx) as usize;
+                    if !inside[ny * g + nx] {
+                        all_in = false;
+                        break;
+                    }
+                }
+                if !all_in {
+                    break;
+                }
+            }
+            eroded[gy * g + gx] = all_in;
+        }
+    }
+
+    DetailGrid {
+        rgb,
+        luma,
+        inside,
+        eroded,
+    }
+}
+
+fn compute_interior_edges(grid: &DetailGrid) -> (Vec<bool>, usize, usize) {
+    let g = CRITIC_DETAIL_GRID;
+    let mut edges = vec![false; g * g];
+    let mut edge_count = 0usize;
+    let mut interior_count = 0usize;
+    for gy in 2..(g - 2) {
+        for gx in 2..(g - 2) {
+            let idx = gy * g + gx;
+            if !grid.eroded[idx] {
+                continue;
+            }
+            interior_count += 1;
+            let tl = grid.luma[(gy - 1) * g + (gx - 1)];
+            let tc = grid.luma[(gy - 1) * g + gx];
+            let tr = grid.luma[(gy - 1) * g + (gx + 1)];
+            let ml = grid.luma[gy * g + (gx - 1)];
+            let mr = grid.luma[gy * g + (gx + 1)];
+            let bl = grid.luma[(gy + 1) * g + (gx - 1)];
+            let bc = grid.luma[(gy + 1) * g + gx];
+            let br = grid.luma[(gy + 1) * g + (gx + 1)];
+            let sx = -tl + tr - 2.0 * ml + 2.0 * mr - bl + br;
+            let sy = -tl - 2.0 * tc - tr + bl + 2.0 * bc + br;
+            let mag = (sx * sx + sy * sy).sqrt() * 0.25;
+            if mag > 0.11 {
+                edges[idx] = true;
+                edge_count += 1;
+            }
+        }
+    }
+    (edges, edge_count, interior_count)
+}
+
+fn has_edge_within_radius(edges: &[bool], g: usize, gx: usize, gy: usize, rad: isize) -> bool {
+    let y0 = (gy as isize - rad).max(0) as usize;
+    let y1 = (gy as isize + rad).min(g as isize - 1) as usize;
+    let x0 = (gx as isize - rad).max(0) as usize;
+    let x1 = (gx as isize + rad).min(g as isize - 1) as usize;
+    for ny in y0..=y1 {
+        for nx in x0..=x1 {
+            if edges[ny * g + nx] {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+struct DetailComparison {
+    color_similarity: f64,
+    zone_color_similarities: [f64; 3],
+    interior_edge_similarity: Option<f64>,
+    ref_interior_edge_density: f64,
+    render_interior_edge_density: f64,
+}
+
+fn compute_detail_comparison(
+    r_rgba: &RgbaImage,
+    r_fm: &ReferenceMask,
+    r_m: &ReferenceMetrics,
+    c_rgba: &RgbaImage,
+    c_fm: &ReferenceMask,
+    c_m: &ReferenceMetrics,
+) -> DetailComparison {
+    let r_grid = build_aligned_detail_grid(r_rgba, r_fm, r_m);
+    let c_grid = build_aligned_detail_grid(c_rgba, c_fm, c_m);
+    let g = CRITIC_DETAIL_GRID;
+    let inv_sqrt3 = 1.0 / 3.0_f64.sqrt();
+
+    let mut color_sum = 0.0_f64;
+    let mut color_cnt = 0usize;
+    let mut zone_sums = [0.0_f64; 3];
+    let mut zone_cnts = [0usize; 3];
+
+    for gy in 0..g {
+        let z_from_bottom = 1.0 - (gy as f64 + 0.5) / g as f64;
+        let zone = if z_from_bottom < 0.3333 {
+            0
+        } else if z_from_bottom < 0.6667 {
+            1
+        } else {
+            2
+        };
+        for gx in 0..g {
+            let idx = gy * g + gx;
+            if r_grid.inside[idx] && c_grid.inside[idx] {
+                let dr = r_grid.rgb[idx][0] - c_grid.rgb[idx][0];
+                let dg = r_grid.rgb[idx][1] - c_grid.rgb[idx][1];
+                let db = r_grid.rgb[idx][2] - c_grid.rgb[idx][2];
+                let sim = (1.0 - (dr * dr + dg * dg + db * db).sqrt() * inv_sqrt3).max(0.0);
+                color_sum += sim;
+                color_cnt += 1;
+                zone_sums[zone] += sim;
+                zone_cnts[zone] += 1;
+            }
+        }
+    }
+
+    let r4 = |v: f64| (v * 10000.0).round() / 10000.0;
+    let color_similarity = if color_cnt > 0 {
+        r4(color_sum / color_cnt as f64)
+    } else {
+        0.0
+    };
+    let mut zone_color_similarities = [0.0_f64; 3];
+    for z in 0..3 {
+        zone_color_similarities[z] = if zone_cnts[z] > 0 {
+            r4(zone_sums[z] / zone_cnts[z] as f64)
+        } else {
+            color_similarity
+        };
+    }
+
+    let (r_edges, r_ec, r_ic) = compute_interior_edges(&r_grid);
+    let (c_edges, c_ec, c_ic) = compute_interior_edges(&c_grid);
+    let ref_density = if r_ic > 0 { r_ec as f64 / r_ic as f64 } else { 0.0 };
+    let render_density = if c_ic > 0 { c_ec as f64 / c_ic as f64 } else { 0.0 };
+
+    let interior_edge_similarity = if r_ec < 8 {
+        None
+    } else if c_ec == 0 {
+        Some(0.0)
+    } else {
+        let mut r_matched = 0usize;
+        let mut c_matched = 0usize;
+        for gy in 2..(g - 2) {
+            for gx in 2..(g - 2) {
+                let idx = gy * g + gx;
+                if r_edges[idx] && has_edge_within_radius(&c_edges, g, gx, gy, 2) {
+                    r_matched += 1;
+                }
+                if c_edges[idx] && has_edge_within_radius(&r_edges, g, gx, gy, 2) {
+                    c_matched += 1;
+                }
+            }
+        }
+        let rec = r_matched as f64 / r_ec as f64;
+        let prec = c_matched as f64 / c_ec as f64;
+        let f1 = if prec + rec > 1e-9 {
+            2.0 * prec * rec / (prec + rec)
+        } else {
+            0.0
+        };
+        Some(r4(f1))
+    };
+
+    DetailComparison {
+        color_similarity,
+        zone_color_similarities,
+        interior_edge_similarity,
+        ref_interior_edge_density: r4(ref_density),
+        render_interior_edge_density: r4(render_density),
+    }
 }
 
 pub fn critique_render_images(
@@ -78,6 +319,7 @@ pub fn critique_render_images(
     let iou = cmp["silhouetteIoU"].as_f64().unwrap_or(0.0);
     let aspect_delta = cmp["aspectRatioDelta"].as_f64().unwrap_or(0.0);
     let fill_delta = cmp["fillRatioDelta"].as_f64().unwrap_or(0.0);
+    let detail = compute_detail_comparison(&r_rgba, &r_fm, &r_m, &c_rgba, &c_fm, &c_m);
 
     let r_slices = measure_slice_widths(&r_fm, &DEFAULT_SLICE_FRACS);
     let c_slices = measure_slice_widths(&c_fm, &DEFAULT_SLICE_FRACS);
@@ -154,11 +396,67 @@ pub fn critique_render_images(
         ));
     }
 
+    let color_ok = match th.min_color_similarity {
+        Some(min_c) => {
+            if detail.color_similarity < min_c {
+                let zone_names = ["lower", "middle", "upper"];
+                let worst = detail
+                    .zone_color_similarities
+                    .iter()
+                    .enumerate()
+                    .min_by(|a, b| a.1.total_cmp(b.1))
+                    .map(|(i, v)| format!("{}={:.3}", zone_names[i], v))
+                    .unwrap_or_default();
+                hints.push(format!(
+                    "color-region similarity {:.3} below threshold {:.3} (worst zone {worst})",
+                    detail.color_similarity, min_c
+                ));
+                false
+            } else {
+                true
+            }
+        }
+        None => true,
+    };
+
+    let edge_ok = match (th.min_interior_edge_similarity, detail.interior_edge_similarity) {
+        (Some(min_e), Some(edge_sim)) => {
+            if edge_sim < min_e {
+                hints.push(format!(
+                    "interior edge similarity {:.3} below threshold {:.3} (ref density {:.3} vs render {:.3})",
+                    edge_sim,
+                    min_e,
+                    detail.ref_interior_edge_density,
+                    detail.render_interior_edge_density
+                ));
+                false
+            } else {
+                true
+            }
+        }
+        _ => true,
+    };
+
+    if th.min_interior_edge_similarity.is_none() {
+        if let Some(edge_sim) = detail.interior_edge_similarity {
+            if detail.ref_interior_edge_density >= 0.05 && edge_sim < 0.40 {
+                hints.push(format!(
+                    "interior detail/edge similarity {:.3} is low vs detailed reference (density {:.3} vs {:.3})",
+                    edge_sim,
+                    detail.render_interior_edge_density,
+                    detail.ref_interior_edge_density
+                ));
+            }
+        }
+    }
+
     let lm_ok = mean_landmark_error.is_none_or(|e| e <= th.max_landmark_error);
     let passed = iou >= th.min_iou
         && aspect_delta.abs() <= th.max_aspect_delta
         && max_slice_error <= th.max_slice_error
-        && lm_ok;
+        && lm_ok
+        && color_ok
+        && edge_ok;
 
     CriticReport {
         passed,
@@ -167,6 +465,11 @@ pub fn critique_render_images(
         fill_delta,
         max_slice_error: (max_slice_error * 10000.0).round() / 10000.0,
         mean_landmark_error,
+        color_similarity: detail.color_similarity,
+        zone_color_similarities: detail.zone_color_similarities,
+        interior_edge_similarity: detail.interior_edge_similarity,
+        ref_interior_edge_density: detail.ref_interior_edge_density,
+        render_interior_edge_density: detail.render_interior_edge_density,
         slice_deltas,
         landmark_errors,
         hints,
@@ -205,14 +508,34 @@ pub fn validate_critic_thresholds(th: CriticThresholds) -> Result<CriticThreshol
             th.max_landmark_error
         ));
     }
+    if let Some(mc) = th.min_color_similarity {
+        if !mc.is_finite() || mc < 0.30 || mc > 1.0 {
+            return Err(format!(
+                "[CHECK] critic minColorSimilarity {:.3} out of strict bounds [0.30, 1.00]",
+                mc
+            ));
+        }
+    }
+    if let Some(me) = th.min_interior_edge_similarity {
+        if !me.is_finite() || me < 0.15 || me > 1.0 {
+            return Err(format!(
+                "[CHECK] critic minInteriorEdgeSimilarity {:.3} out of strict bounds [0.15, 1.00]",
+                me
+            ));
+        }
+    }
     Ok(th)
 }
 
 pub fn critic_composite_score(report: &CriticReport) -> f64 {
-    let raw = report.silhouette_iou
+    let mut raw = report.silhouette_iou
         - 0.5 * report.aspect_delta.abs()
         - report.max_slice_error
-        - report.mean_landmark_error.unwrap_or(0.0);
+        - report.mean_landmark_error.unwrap_or(0.0)
+        + 0.25 * report.color_similarity;
+    if let Some(edge_sim) = report.interior_edge_similarity {
+        raw += 0.25 * edge_sim;
+    }
     (raw * 10000.0).round() / 10000.0
 }
 
@@ -450,6 +773,70 @@ mod tests {
         assert_eq!(dec_reg.recommendation, "ROLLBACK_REGRESSION");
         let dec_ok = evaluate_critic_turn(&conv.final_report, Some(0.60), 0.01);
         assert_eq!(dec_ok.recommendation, "CONVERGED");
+    }
+
+    fn make_detailed_multicolor_rect(w: u32, h: u32, half_w: u32, half_h: u32) -> DynamicImage {
+        let mut img = RgbaImage::from_pixel(w, h, Rgba([248, 248, 250, 255]));
+        let cx = w / 2;
+        let cy = h / 2;
+        let x0 = cx.saturating_sub(half_w);
+        let x1 = (cx + half_w).min(w - 1);
+        let y0 = cy.saturating_sub(half_h);
+        let y1 = (cy + half_h).min(h - 1);
+        let span_y = (y1 - y0).max(1);
+        for y in y0..=y1 {
+            let fy = (y - y0) as f32 / span_y as f32;
+            for x in x0..=x1 {
+                let mut col = if fy < 0.33 {
+                    Rgba([70, 120, 65, 255])
+                } else if fy < 0.66 {
+                    Rgba([210, 140, 85, 255])
+                } else {
+                    Rgba([55, 65, 110, 255])
+                };
+                if (y - y0) % 18 == 9 || (x == cx && fy > 0.2 && fy < 0.8) {
+                    col = Rgba([24, 20, 18, 255]);
+                }
+                img.put_pixel(x, y, col);
+            }
+        }
+        DynamicImage::ImageRgba8(img)
+    }
+
+    #[test]
+    fn critic_rejects_flat_blockout_against_detailed_multicolor_reference() {
+        let detailed_ref = make_detailed_multicolor_rect(220, 220, 52, 84);
+        let mut flat_blockout = RgbaImage::from_pixel(220, 220, Rgba([248, 248, 250, 255]));
+        for y in (110 - 84)..=(110 + 84) {
+            for x in (110 - 52)..=(110 + 52) {
+                flat_blockout.put_pixel(x, y, Rgba([160, 160, 160, 255]));
+            }
+        }
+        let flat_img = DynamicImage::ImageRgba8(flat_blockout);
+        let strict_3m = CriticThresholds {
+            min_color_similarity: Some(0.80),
+            min_interior_edge_similarity: Some(0.50),
+            ..CriticThresholds::default()
+        };
+        let empty = BTreeMap::new();
+
+        let flat_rep = critique_render_images(&detailed_ref, &flat_img, &empty, &empty, Some(strict_3m));
+        assert!(flat_rep.silhouette_iou > 0.95);
+        assert!(
+            !flat_rep.passed,
+            "flat solid blockout must FAIL 3-metric critic even with identical outer silhouette: {flat_rep:?}"
+        );
+        assert!(
+            flat_rep.interior_edge_similarity.unwrap_or(1.0) < 0.20,
+            "flat blockout must have near-zero interior edge similarity: {:?}",
+            flat_rep.interior_edge_similarity
+        );
+        assert!(flat_rep.hints.iter().any(|h| h.contains("interior edge")));
+
+        let matched_rep = critique_render_images(&detailed_ref, &detailed_ref, &empty, &empty, Some(strict_3m));
+        assert!(matched_rep.passed, "detailed matching render must PASS 3-metric critic: {matched_rep:?}");
+        assert!(matched_rep.color_similarity > 0.99);
+        assert!(matched_rep.interior_edge_similarity.unwrap_or(0.0) > 0.99);
     }
 }
 
