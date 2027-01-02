@@ -98,18 +98,18 @@ fn clamp_coord(c: vec2<i32>) -> vec2<i32> {
     return clamp(c, vec2<i32>(0, 0), max_c);
 }
 
-fn pair_has_edge(
+fn pair_edge_weight(
     ci: vec2<i32>,
     cj: vec2<i32>,
     id_i: u32,
     nz_i: vec4<f32>,
     alb_i: vec4<f32>,
     step_dir: vec2<f32>,
-) -> bool {
+) -> f32 {
     let ccj = clamp_coord(cj);
     let id_j = textureLoad(object_id_tex, ccj, 0).r;
     if (id_j == 0u) {
-        return false;
+        return 0.0;
     }
     let nz_j = textureLoad(normal_tex, ccj, 0);
     let alb_j = textureLoad(albedo_tex, ccj, 0);
@@ -129,31 +129,41 @@ fn pair_has_edge(
     let overlap = d_near < (z_pred - (overlap_pad / scene_rad + 1.5 * ps));
 
     if (overlap) {
-        return i_is_far;
+        return select(0.0, 1.0, i_is_far);
     }
 
     if (id_i != id_j) {
-        if (soft_contour && oklab_dist_sq_srgb(alb_i.rgb, alb_j.rgb) < 0.045) {
-            return false;
+        let color_d2 = oklab_dist_sq_srgb(alb_i.rgb, alb_j.rgb);
+        if (soft_contour && color_d2 < 0.045) {
+            return 0.0;
         }
-        return i_is_far || (abs(nz_i.w - nz_j.w) < 1e-4 && id_i < id_j);
+        let draw_side = i_is_far || (abs(nz_i.w - nz_j.w) < 1e-4 && id_i < id_j);
+        if (!draw_side) {
+            return 0.0;
+        }
+        if (color_d2 < 0.028) {
+            return 0.34;
+        }
+        return 0.78;
     }
 
     let ni = normalize(nz_i.xyz);
     let nj = normalize(nz_j.xyz);
-    if (dot(ni, nj) < u.params.y && nz_i.z <= nz_j.z) {
-        return true;
+    let ndot = dot(ni, nj);
+    if (ndot < u.params.y && nz_i.z <= nz_j.z) {
+        let t = clamp((u.params.y - ndot) / 0.28, 0.0, 1.0);
+        return mix(0.28, 0.70, t);
     }
 
     if (!soft_contour && oklab_dist_sq_srgb(alb_i.rgb, alb_j.rgb) > u.params.z) {
         let li = dot(alb_i.rgb, vec3<f32>(0.299, 0.587, 0.114));
         let lj = dot(alb_j.rgb, vec3<f32>(0.299, 0.587, 0.114));
         if (li <= lj) {
-            return true;
+            return 0.58;
         }
     }
 
-    return false;
+    return 0.0;
 }
 
 @fragment
@@ -168,32 +178,35 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         if (u.params.w <= 0.001) {
             return shaded;
         }
-        let r = i32(clamp(u.params.w, 1.0, 3.0));
+        let w_f = clamp(u.params.w, 1.0, 3.0);
+        let r_max = i32(ceil(w_f));
         var hit = false;
         var hit_col = shaded.rgb;
         var best_d2 = 9999.0;
-        let r2 = f32(r * r) + select(0.0, 0.25, soft_contour);
+        let max_d2 = (w_f + 0.55) * (w_f + 0.55);
         for (var dy: i32 = -3; dy <= 3; dy = dy + 1) {
             for (var dx: i32 = -3; dx <= 3; dx = dx + 1) {
-                let d2 = f32(dx * dx + dy * dy);
-                let in_kernel = select(abs(dx) + abs(dy) <= r, d2 <= r2, soft_contour);
-                if (in_kernel && (dx != 0 || dy != 0)) {
-                    let nb = clamp_coord(ci + vec2<i32>(dx, dy));
-                    if (textureLoad(object_id_tex, nb, 0).r > 0u && d2 < best_d2) {
-                        hit = true;
-                        best_d2 = d2;
-                        hit_col = textureLoad(shaded_tex, nb, 0).rgb;
+                if (abs(dx) <= r_max && abs(dy) <= r_max && (dx != 0 || dy != 0)) {
+                    let d2 = f32(dx * dx + dy * dy);
+                    if (d2 <= max_d2) {
+                        let nb = clamp_coord(ci + vec2<i32>(dx, dy));
+                        if (textureLoad(object_id_tex, nb, 0).r > 0u && d2 < best_d2) {
+                            hit = true;
+                            best_d2 = d2;
+                            hit_col = textureLoad(shaded_tex, nb, 0).rgb;
+                        }
                     }
                 }
             }
         }
         if (hit) {
             let ec = resolve_edge_color(hit_col, darken);
-            if (soft_contour) {
-                let cov = clamp(1.0 - max(sqrt(best_d2) - f32(r) + 0.65, 0.0) * 0.72, 0.0, 0.72);
+            let dist = sqrt(best_d2);
+            let aa_cov = clamp((w_f + 0.45 - dist) / 0.45, 0.0, 1.0);
+            let cov = select(aa_cov, min(aa_cov, 0.72), soft_contour);
+            if (cov > 0.001) {
                 return vec4<f32>(mix(shaded.rgb, ec, cov), 1.0);
             }
-            return vec4<f32>(ec, 1.0);
         }
         return shaded;
     }
@@ -205,18 +218,16 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let nz_i = textureLoad(normal_tex, clamp_coord(ci), 0);
     let alb_i = textureLoad(albedo_tex, clamp_coord(ci), 0);
 
-    var draw_edge = false;
-    if (pair_has_edge(ci, ci + vec2<i32>(1, 0), id_i, nz_i, alb_i, vec2<f32>(1.0, 0.0))) { draw_edge = true; }
-    if (!draw_edge && pair_has_edge(ci, ci + vec2<i32>(0, 1), id_i, nz_i, alb_i, vec2<f32>(0.0, 1.0))) { draw_edge = true; }
-    if (!draw_edge && pair_has_edge(ci, ci + vec2<i32>(-1, 0), id_i, nz_i, alb_i, vec2<f32>(-1.0, 0.0))) { draw_edge = true; }
-    if (!draw_edge && pair_has_edge(ci, ci + vec2<i32>(0, -1), id_i, nz_i, alb_i, vec2<f32>(0.0, -1.0))) { draw_edge = true; }
+    var edge_w = pair_edge_weight(ci, ci + vec2<i32>(1, 0), id_i, nz_i, alb_i, vec2<f32>(1.0, 0.0));
+    edge_w = max(edge_w, pair_edge_weight(ci, ci + vec2<i32>(0, 1), id_i, nz_i, alb_i, vec2<f32>(0.0, 1.0)));
+    edge_w = max(edge_w, pair_edge_weight(ci, ci + vec2<i32>(-1, 0), id_i, nz_i, alb_i, vec2<f32>(-1.0, 0.0)));
+    edge_w = max(edge_w, pair_edge_weight(ci, ci + vec2<i32>(0, -1), id_i, nz_i, alb_i, vec2<f32>(0.0, -1.0)));
 
-    if (draw_edge) {
+    if (edge_w > 0.001) {
         let ec = resolve_edge_color(shaded.rgb, darken);
-        if (soft_contour) {
-            return vec4<f32>(mix(shaded.rgb, ec, 0.48), shaded.a);
-        }
-        return vec4<f32>(ec, shaded.a);
+        let tinted_ec = mix(oklab_darken_srgb(shaded.rgb, clamp(darken * 0.65, 0.20, 0.75)), ec, clamp(edge_w, 0.0, 1.0));
+        let alpha_w = select(edge_w, edge_w * 0.52, soft_contour);
+        return vec4<f32>(mix(shaded.rgb, tinted_ec, alpha_w), shaded.a);
     }
     return shaded;
 }

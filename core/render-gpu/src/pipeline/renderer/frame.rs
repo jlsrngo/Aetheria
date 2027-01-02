@@ -144,14 +144,24 @@ impl RigRenderer {
         } else {
             Vec3::new(0.5, 0.8, 0.5).normalize()
         };
-        let shadow_eye = camera.target + l_dir * 6.5;
+        let cam_dist = (camera.eye - camera.target).length().clamp(0.8, 14.0);
+        let shadow_half = (cam_dist * 0.65).clamp(0.85, 4.5);
+        let shadow_dist = shadow_half * 2.4;
+        let shadow_eye = camera.target + l_dir * shadow_dist;
         let shadow_up = if l_dir.y.abs() > 0.96 {
             Vec3::Z
         } else {
             Vec3::Y
         };
         let light_view = Mat4::look_at_rh(shadow_eye, camera.target, shadow_up);
-        let light_proj = Mat4::orthographic_rh(-2.6, 2.6, -2.6, 2.6, 0.2, 16.0);
+        let light_proj = Mat4::orthographic_rh(
+            -shadow_half,
+            shadow_half,
+            -shadow_half,
+            shadow_half,
+            0.1,
+            shadow_dist * 2.0,
+        );
         let light_vp = light_proj * light_view;
 
         if self.render_profile == RenderProfile::NprV3 {
