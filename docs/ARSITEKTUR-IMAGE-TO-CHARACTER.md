@@ -82,9 +82,9 @@ Satu gambar tidak memberi bagian belakang dan sering salah sedikit di proporsi. 
 | `hair_lock`, `garment_fit` | Sedang dites & di-build |
 | DINOv2-Base FP32 | Ada lokal |
 | anime-seg, Depth Anything V2 Small/Large, MediaPipe | Sedang diunduh |
-| `MeasureDoc` compiler + `ParametricSpec` (`head_form`) | Selesai di `core/scene-core/src/construction/measure_doc.rs` & `grammar.rs` |
-| Persepsi (`measure_reference`) + Critic (`critique_render`) | Selesai di `core/llm-runtime/src/tool/perception/` (`measure_image.rs`, `critic.rs`, `head_params.rs`) |
+| `MeasureDoc` compiler + data-driven `ParametricSpec` | Selesai di `core/scene-core/src/construction/measure_doc.rs`, `parametric_maps.rs`, `assets/parametric_maps.json`, & `grammar.rs` |
+| Persepsi (`measure_reference`) + Critic (`critique_render`) | Selesai di `core/llm-runtime/src/tool/perception/` (`measure_image.rs`, `critic.rs`, `spec_from_measure.rs`) |
 | Skrip uji ONNX kepala (`test_head_predictor.py`) | Dipindahkan ke `scripts/test_head_predictor.py` |
 
 > [!NOTE]
-> Penempatan permanen lapisan persepsi disetujui di `core/llm-runtime/src/tool/perception/` (dengan compiler `MeasureDoc -> SemanticConstraint` di `core/scene-core/src/construction/measure_doc.rs`) sesuai gerbang `docs/ARCHITECTURE.md` §3.
+> Penempatan permanen lapisan persepsi disetujui oleh Julio (terkonfirmasi tertulis pada `2027-01-02`) di `core/llm-runtime/src/tool/perception/` (dengan compiler `MeasureDoc -> SemanticConstraint` di `core/scene-core/src/construction/measure_doc.rs`) sesuai gerbang `docs/ARCHITECTURE.md` §3.
