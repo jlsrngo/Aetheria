@@ -812,7 +812,7 @@ jobs:
     name: Linux Build & Test Check
     runs-on: ubuntu-latest
     needs: changes
-    if: needs.changes.outputs.rust_shards != '[]' || needs.changes.outputs.reason == 'workflow_dispatch_full'
+    if: needs.changes.outputs.rust == 'true' || needs.changes.outputs.reason == 'workflow_dispatch_full'
     steps:
       - uses: actions/checkout@v4
 
@@ -841,6 +841,7 @@ jobs:
         run: |
           cargo test -p llm-runtime --lib -- path_guard
           cargo test -p studio-host --lib -- test_check_allowed_path
+          cargo test -p aetheria-ui
 
   ci-gate:
     name: CI Final Gate
