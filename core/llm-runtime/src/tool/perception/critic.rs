@@ -173,6 +173,201 @@ pub fn critique_render_images(
     }
 }
 
+pub fn validate_critic_thresholds(th: CriticThresholds) -> Result<CriticThresholds, String> {
+    if !th.min_iou.is_finite()
+        || !th.max_aspect_delta.is_finite()
+        || !th.max_slice_error.is_finite()
+        || !th.max_landmark_error.is_finite()
+    {
+        return Err("[CHECK] critic thresholds must be finite".into());
+    }
+    if th.min_iou < 0.50 || th.min_iou > 1.0 {
+        return Err(format!(
+            "[CHECK] critic minIoU {:.3} out of strict bounds [0.50, 1.00]",
+            th.min_iou
+        ));
+    }
+    if th.max_aspect_delta <= 0.0 || th.max_aspect_delta > 0.35 {
+        return Err(format!(
+            "[CHECK] critic maxAspectDelta {:.3} out of strict bounds (0.00, 0.35]",
+            th.max_aspect_delta
+        ));
+    }
+    if th.max_slice_error <= 0.0 || th.max_slice_error > 0.30 {
+        return Err(format!(
+            "[CHECK] critic maxSliceError {:.3} out of strict bounds (0.00, 0.30]",
+            th.max_slice_error
+        ));
+    }
+    if th.max_landmark_error <= 0.0 || th.max_landmark_error > 0.25 {
+        return Err(format!(
+            "[CHECK] critic maxLandmarkError {:.3} out of strict bounds (0.00, 0.25]",
+            th.max_landmark_error
+        ));
+    }
+    Ok(th)
+}
+
+pub fn critic_composite_score(report: &CriticReport) -> f64 {
+    let raw = report.silhouette_iou
+        - 0.5 * report.aspect_delta.abs()
+        - report.max_slice_error
+        - report.mean_landmark_error.unwrap_or(0.0);
+    (raw * 10000.0).round() / 10000.0
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CriticConvergenceStatus {
+    Converged,
+    Stalled,
+    MaxIterations,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CriticConvergenceStep {
+    pub iteration: usize,
+    pub score: f64,
+    pub score_delta: Option<f64>,
+    pub passed: bool,
+    pub report: CriticReport,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CriticConvergenceReport {
+    pub status: CriticConvergenceStatus,
+    pub iterations_run: usize,
+    pub best_iteration: usize,
+    pub best_score: f64,
+    pub tolerance_locked: bool,
+    pub initial_report: CriticReport,
+    pub final_report: CriticReport,
+    pub steps: Vec<CriticConvergenceStep>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CriticTurnDecision {
+    pub score: f64,
+    pub score_delta: Option<f64>,
+    pub improved: bool,
+    pub recommendation: String,
+}
+
+pub fn evaluate_critic_turn(
+    report: &CriticReport,
+    previous_score: Option<f64>,
+    min_improvement: f64,
+) -> CriticTurnDecision {
+    let score = critic_composite_score(report);
+    let min_imp = if min_improvement.is_finite() && min_improvement >= 0.0 {
+        min_improvement
+    } else {
+        0.005
+    };
+    let score_delta = previous_score.map(|p| ((score - p) * 10000.0).round() / 10000.0);
+    let improved = score_delta.is_none_or(|d| d >= min_imp);
+    let recommendation = if report.passed {
+        "CONVERGED"
+    } else if let Some(d) = score_delta {
+        if d < -min_imp {
+            "ROLLBACK_REGRESSION"
+        } else if d < min_imp {
+            "STOP_NO_IMPROVEMENT"
+        } else {
+            "CONTINUE"
+        }
+    } else {
+        "CONTINUE"
+    };
+    CriticTurnDecision {
+        score,
+        score_delta,
+        improved,
+        recommendation: recommendation.to_string(),
+    }
+}
+
+pub fn run_bounded_critic_loop<F>(
+    ref_img: &DynamicImage,
+    ref_landmarks: &BTreeMap<String, [f64; 2]>,
+    max_iterations: usize,
+    min_improvement: f64,
+    thresholds: Option<CriticThresholds>,
+    mut step_fn: F,
+) -> Result<CriticConvergenceReport, String>
+where
+    F: FnMut(usize, Option<&CriticReport>) -> Result<(DynamicImage, BTreeMap<String, [f64; 2]>), String>,
+{
+    let locked_th = validate_critic_thresholds(thresholds.unwrap_or_default())?;
+    let limit = max_iterations.max(1).min(12);
+    let min_imp = if min_improvement.is_finite() && min_improvement >= 0.0 {
+        min_improvement
+    } else {
+        0.005
+    };
+
+    let mut steps: Vec<CriticConvergenceStep> = Vec::with_capacity(limit);
+    let mut best_iteration = 0usize;
+    let mut best_score = f64::NEG_INFINITY;
+    let mut status = CriticConvergenceStatus::MaxIterations;
+
+    for iter in 0..limit {
+        let prev_report = steps.last().map(|s| &s.report);
+        let (cand_img, cand_lm) = step_fn(iter, prev_report)?;
+        let report = critique_render_images(ref_img, &cand_img, ref_landmarks, &cand_lm, Some(locked_th));
+        let score = critic_composite_score(&report);
+        let score_delta = if iter == 0 {
+            None
+        } else {
+            Some(((score - best_score) * 10000.0).round() / 10000.0)
+        };
+        let passed = report.passed;
+        let improved = iter == 0 || (score - best_score) >= min_imp;
+        if iter == 0 || score > best_score {
+            best_score = score;
+            best_iteration = iter;
+        }
+        steps.push(CriticConvergenceStep {
+            iteration: iter,
+            score,
+            score_delta,
+            passed,
+            report,
+        });
+        if passed {
+            status = CriticConvergenceStatus::Converged;
+            break;
+        }
+        if iter > 0 && !improved {
+            status = CriticConvergenceStatus::Stalled;
+            break;
+        }
+    }
+
+    let initial_report = steps
+        .first()
+        .map(|s| s.report.clone())
+        .ok_or_else(|| "critic loop produced zero steps".to_string())?;
+    let final_report = steps
+        .last()
+        .map(|s| s.report.clone())
+        .ok_or_else(|| "critic loop produced zero steps".to_string())?;
+
+    Ok(CriticConvergenceReport {
+        status,
+        iterations_run: steps.len(),
+        best_iteration,
+        best_score,
+        tolerance_locked: true,
+        initial_report,
+        final_report,
+        steps,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -213,4 +408,48 @@ mod tests {
         assert!(bad.mean_landmark_error.unwrap_or(0.0) >= 0.09);
         assert!(bad.hints.iter().any(|h| h.contains("joint_a")));
     }
+
+    #[test]
+    fn bounded_critic_loop_converges_detects_stall_and_locks_tolerances() {
+        let ref_img = make_rect_silhouette(200, 200, 32, 80);
+        let empty = BTreeMap::new();
+
+        let widths = [74u32, 50u32, 33u32];
+        let conv = run_bounded_critic_loop(&ref_img, &empty, 5, 0.01, None, |iter, _| {
+            let hw = widths[iter.min(widths.len() - 1)];
+            Ok((make_rect_silhouette(200, 200, hw, 80), BTreeMap::new()))
+        })
+        .expect("convergent critic loop");
+        assert_eq!(conv.status, CriticConvergenceStatus::Converged);
+        assert_eq!(conv.iterations_run, 3);
+        assert_eq!(conv.best_iteration, 2);
+        assert!(conv.tolerance_locked);
+        assert!(!conv.initial_report.passed);
+        assert!(conv.final_report.passed);
+        assert!(conv.best_score > critic_composite_score(&conv.initial_report));
+
+        let stalled = run_bounded_critic_loop(&ref_img, &empty, 5, 0.02, None, |iter, _| {
+            let hw = if iter == 0 { 70 } else { 71 };
+            Ok((make_rect_silhouette(200, 200, hw, 80), BTreeMap::new()))
+        })
+        .expect("stalled critic loop");
+        assert_eq!(stalled.status, CriticConvergenceStatus::Stalled);
+        assert_eq!(stalled.iterations_run, 2);
+        assert_eq!(stalled.best_iteration, 0);
+        assert!(!stalled.final_report.passed);
+
+        let loosened = CriticThresholds {
+            min_iou: 0.20,
+            ..CriticThresholds::default()
+        };
+        let err = validate_critic_thresholds(loosened)
+            .expect_err("loosened min_iou must be rejected");
+        assert!(err.contains("minIoU"));
+
+        let dec_reg = evaluate_critic_turn(&stalled.final_report, Some(0.80), 0.01);
+        assert_eq!(dec_reg.recommendation, "ROLLBACK_REGRESSION");
+        let dec_ok = evaluate_critic_turn(&conv.final_report, Some(0.60), 0.01);
+        assert_eq!(dec_ok.recommendation, "CONVERGED");
+    }
 }
+
