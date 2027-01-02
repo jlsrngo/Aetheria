@@ -150,12 +150,73 @@ fn golden_cases() -> Vec<(&'static str, &'static str, Value)> {
     ]
 }
 
+fn quantized_vertex_hash(mesh: &geometry::core::PolyMesh) -> String {
+    let mut h: u64 = 0xcbf29ce484222325;
+    let mix = |h: &mut u64, bytes: &[u8]| {
+        for &b in bytes {
+            *h ^= b as u64;
+            *h = h.wrapping_mul(0x100000001b3);
+        }
+    };
+    mix(&mut h, &(mesh.verts.len() as u64).to_le_bytes());
+    mix(&mut h, &(mesh.faces.len() as u64).to_le_bytes());
+    for v in &mesh.verts {
+        let qx = (v.x * 1_000_000_000.0).round() as i64;
+        let qy = (v.y * 1_000_000_000.0).round() as i64;
+        let qz = (v.z * 1_000_000_000.0).round() as i64;
+        mix(&mut h, &qx.to_le_bytes());
+        mix(&mut h, &qy.to_le_bytes());
+        mix(&mut h, &qz.to_le_bytes());
+    }
+    format!("{h:016x}")
+}
+
+fn legacy_expected_head_params(spec: &Value) -> geometry::core::primitives::HeadFormParams {
+    let mut params: geometry::core::primitives::HeadFormParams =
+        serde_json::from_value(spec.clone()).unwrap_or_default();
+    if let Some(m) = spec
+        .get("base")
+        .and_then(|b| b.get("morphs"))
+        .and_then(|m| m.as_object())
+    {
+        if let Some(v) = m.get("scale").and_then(|x| x.as_f64()) {
+            params.height = (0.24 * v).clamp(0.05, 2.0);
+        }
+        if let Some(v) = m.get("jaw_width").and_then(|x| x.as_f64()) {
+            params.jaw_width = (v * 0.70).clamp(0.40, 1.05);
+        }
+        if let Some(v) = m.get("cheek_width").and_then(|x| x.as_f64()) {
+            params.cheek_fullness = ((v - 0.70) * 0.5).clamp(0.0, 0.5);
+        }
+        if let Some(v) = m.get("nose_length").and_then(|x| x.as_f64()) {
+            params.nose_length = (0.21 * v).clamp(0.08, 0.34);
+        }
+        if let Some(v) = m.get("nose_width").and_then(|x| x.as_f64()) {
+            params.nose_width = (0.16 * v).clamp(0.08, 0.30);
+        }
+        if let Some(v) = m.get("nose_proj").and_then(|x| x.as_f64()) {
+            params.nose_projection = (0.072 * v).clamp(0.02, 0.14);
+        }
+        if let Some(v) = m.get("mouth_width").and_then(|x| x.as_f64()) {
+            params.mouth_width = (0.28 * v).clamp(0.14, 0.46);
+        }
+        if let Some(v) = m.get("lip_fullness").and_then(|x| x.as_f64()) {
+            params.lip_fullness = (0.020 * v).clamp(0.005, 0.06);
+        }
+        if let Some(v) = m.get("brow_prominence").and_then(|x| x.as_f64()) {
+            params.brow_prominence = (0.032 * v).clamp(0.0, 0.08);
+        }
+    }
+    params
+}
+
 #[test]
 fn parametric_spec_golden_hashes_verts_and_bounds_are_lossless() {
-    let expected: &[(&str, &str, usize, usize, [f64; 3], [f64; 3])] = &[
+    let expected: &[(&str, &str, &str, usize, usize, [f64; 3], [f64; 3])] = &[
         (
             "flat_default",
             "42b819ffeb162c3d",
+            "f630310f4daa8659",
             1538,
             1536,
             [-0.08968561167211762, -0.10748825045475524, -0.11675930353476018],
@@ -164,6 +225,7 @@ fn parametric_spec_golden_hashes_verts_and_bounds_are_lossless() {
         (
             "morphs_mid",
             "e16f94e78170dad9",
+            "f8bea9ef28c9e379",
             1538,
             1536,
             [-0.08968554170660975, -0.1074765794022339, -0.11675930353476018],
@@ -172,6 +234,7 @@ fn parametric_spec_golden_hashes_verts_and_bounds_are_lossless() {
         (
             "morphs_clamp_low",
             "edc185bc1aadc2af",
+            "44d7f72083219f2d",
             1538,
             1536,
             [-0.018684063473949714, -0.020504171836411896, -0.02432485490307504],
@@ -180,6 +243,7 @@ fn parametric_spec_golden_hashes_verts_and_bounds_are_lossless() {
         (
             "morphs_clamp_high",
             "6736209d1c0d41af",
+            "381261998f97ff1d",
             1538,
             1536,
             [-0.7474095219993646, -1.0376725855612636, -0.9729941961230014],
@@ -188,6 +252,7 @@ fn parametric_spec_golden_hashes_verts_and_bounds_are_lossless() {
         (
             "mixed_flat_and_morphs",
             "1f518b9e8d9c92f3",
+            "0920a7dedc51d534",
             1538,
             1536,
             [-0.0986614844554441, -0.1217146774263488, -0.128035622952495],
@@ -196,6 +261,7 @@ fn parametric_spec_golden_hashes_verts_and_bounds_are_lossless() {
         (
             "stylized_narrow",
             "6e5b596fe26ee8a2",
+            "02adf659b158b987",
             1538,
             1536,
             [-0.1076212461199189, -0.13461647195396406, -0.1401111642417122],
@@ -205,19 +271,51 @@ fn parametric_spec_golden_hashes_verts_and_bounds_are_lossless() {
 
     let cases = golden_cases();
     assert_eq!(cases.len(), expected.len());
-    for ((name, builder, spec), &(exp_name, exp_hash, exp_verts, exp_faces, exp_min, exp_max)) in
-        cases.into_iter().zip(expected.iter())
+    for (
+        (name, builder, spec),
+        &(exp_name, exp_linux_hash, exp_qhash, exp_verts, exp_faces, exp_min, exp_max),
+    ) in cases.into_iter().zip(expected.iter())
     {
         assert_eq!(name, exp_name);
+        let ref_params = legacy_expected_head_params(&spec);
+        let ref_mesh =
+            geometry::core::primitives::make_head_form(&ref_params, 1).expect("reference head");
         let ir = build_parametric_ir(name, builder, spec);
-        let (res, _) = plan_and_build(&ir).expect("plan_and_build golden case");
+        let (res, session) = plan_and_build(&ir).expect("plan_and_build golden case");
+        let actual_mesh = session.scene.merged_scene_mesh().expect("merged subject");
+        assert_eq!(
+            actual_mesh.verts.len(),
+            ref_mesh.verts.len(),
+            "vert count mismatch vs legacy make_head_form on {name}"
+        );
+        assert_eq!(
+            actual_mesh.faces.len(),
+            ref_mesh.faces.len(),
+            "face count mismatch vs legacy make_head_form on {name}"
+        );
+        for (vi, (a, b)) in actual_mesh.verts.iter().zip(ref_mesh.verts.iter()).enumerate() {
+            assert_eq!(
+                (a.x.to_bits(), a.y.to_bits(), a.z.to_bits()),
+                (b.x.to_bits(), b.y.to_bits(), b.z.to_bits()),
+                "bit-exact vertex[{vi}] drift vs legacy make_head_form on {name}"
+            );
+        }
+
         let q = res.part_qualities.get("subject").expect("subject quality");
         assert!(q.invariants.watertight, "{name} must be watertight");
+        let qhash = quantized_vertex_hash(&actual_mesh);
         assert_eq!(
-            q.deterministic_hash, exp_hash,
-            "vertex/mesh hash drift on {name}: got {}, expected {exp_hash}",
+            qhash, exp_qhash,
+            "quantized (1nm) vertex hash drift on {name}: got {qhash}, expected {exp_qhash}"
+        );
+        #[cfg(target_os = "linux")]
+        assert_eq!(
+            q.deterministic_hash, exp_linux_hash,
+            "linux raw bit hash drift on {name}: got {}, expected {exp_linux_hash}",
             q.deterministic_hash
         );
+        #[cfg(not(target_os = "linux"))]
+        let _ = exp_linux_hash;
         assert_eq!(q.invariants.verts, exp_verts, "vert count drift on {name}");
         assert_eq!(q.invariants.faces, exp_faces, "face count drift on {name}");
         for k in 0..3 {
